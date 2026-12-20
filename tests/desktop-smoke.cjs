@@ -10,7 +10,7 @@ const LIMIT_MB = 3000;
 const exe = process.env.APP_EXE;
 const result = { exe, samples: [], errors: [] };
 const save = () => fs.writeFileSync('smoke-result.json', JSON.stringify(result, null, 2));
-const byType = (app) => app.evaluate(({ app: a }) => { const o = {}; for (const m of a.getAppMetrics()) o[m.type] = (o[m.type] || 0) + Math.round(m.memory.workingSetSize / 1024); return o; });
+const byType = (app) => app.evaluate(async ({ app: a }) => { a.getAppMetrics(); await new Promise((r) => setTimeout(r, 3000)); const o = {}; for (const m of a.getAppMetrics()) { const k = m.type; o[k] = o[k] || { mb: 0, cpu: 0 }; o[k].mb += Math.round(m.memory.workingSetSize / 1024); o[k].cpu += Math.round(m.cpu.percentCPUUsage); } return o; });
 const memMB = (app) => app.evaluate(({ app: a }) => Math.round(a.getAppMetrics().reduce((s, m) => s + m.memory.workingSetSize, 0) / 1024));
 
 // Sharpness of a start-card button: share of text pixels drawn with (nearly) full contrast. Blurred text has more
@@ -60,10 +60,11 @@ async function sharpness(scale) {
   const app = await _electron.launch({ executablePath: exe, args: process.platform === 'linux' ? ['--no-sandbox'] : [], timeout: 120000 });
   const win = await app.firstWindow({ timeout: 120000 });
   win.on('pageerror', (e) => result.errors.push(e.message));
-  const sample = async (label) => { const mb = await memMB(app); result.samples.push({ s: Math.round((Date.now() - t0) / 1000), label, mb }); console.log(label, mb, 'MB'); if (mb > LIMIT_MB) throw new Error(`memory ${mb} MB over ${LIMIT_MB} MB`); };
+  const sample = async (label) => { const t1 = Date.now(); const mb = await memMB(app); const lagMs = Date.now() - t1; result.samples.push({ s: Math.round((Date.now() - t0) / 1000), label, mb, lagMs }); console.log(label, mb, 'MB, main process answered after', lagMs, 'ms'); if (mb > LIMIT_MB) throw new Error(`memory ${mb} MB over ${LIMIT_MB} MB`); };
   const ready = setInterval(() => sample('waiting').catch(() => {}), 5000);
   await win.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 120000 });
   clearInterval(ready);
+  console.log('cores', require('node:os').cpus().length);
   result.readyAfterS = Math.round((Date.now() - t0) / 1000);
   console.log('ready after', result.readyAfterS, 's');
   result.lang = await win.evaluate(() => document.documentElement.lang);
