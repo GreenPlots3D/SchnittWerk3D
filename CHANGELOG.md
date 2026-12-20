@@ -2,7 +2,7 @@
 
 All notable changes to Schnittwerk 3D are documented in this file.
 
-## [Unreleased]
+## [0.1.0-beta.1] - 2026-12-20
 
 First public development snapshot.
 
