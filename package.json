@@ -63,5 +63,10 @@
     },
     "copyright": "Copyright © 2026 GreenPlots3D",
     "publish": null
+  },
+  "overrides": {
+    "tar": "^8.1.10",
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.19",
+    "semver@>=7.0.0 <7.8.6": "^7.8.6"
   }
 }
