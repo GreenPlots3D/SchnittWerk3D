@@ -1,0 +1,72 @@
+import { tl, locale } from '../i18n.js';
+// Shared basics: DOM lookup, number format, global state, geometry kernel handle, status line and busy indicator
+
+export const $ = (id) => document.getElementById(id);
+// Tools that place points on the model: the magnetic lasso and the path (straight lines between the points)
+export const lassoLike = (t) => t === 'lasso' || t === 'path';
+export const PART_COLORS = [0xa9b3c1, 0xe0913a, 0x4fae6a, 0xc45d8f, 0x8c7ad6, 0xd2b641, 0x48b3b3, 0xd66a5a];
+export const fmt = (x, d = 1) => (Math.round(x * 10 ** d) / 10 ** d).toLocaleString(locale, { minimumFractionDigits: d, maximumFractionDigits: d });
+
+export let W;
+export let wasmBin = null;
+export const state = {
+  parts: [], // {m, name, color, mesh}
+  dowels: [], // {m, count, label}
+  selected: 0,
+  planePins: null, // user-placed connectors for the plane cut {key, pts}
+  history: [],
+  mode: 'plane',
+  view: 'front',
+  pts: [],
+  nextColor: 0,
+  modelCenter: [0, 0, 0],
+  modelName: 'modell',
+  working: false,
+};
+export let downloads = null;
+// Report internal errors of the geometry library (WebAssembly) in an understandable way
+const WASM_ERR = /table index|out of bounds|unreachable|memory access|Aborted\(|null function|function signature mismatch/i;
+function isWasmError(e) { return !!e && ((typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError) || e.wasm === true || WASM_ERR.test(e.message || String(e))); }
+function errText(e) {
+  if (!isWasmError(e)) return e && e.message ? e.message : String(e);
+  if (e.inWorker) return tl('Interner Rechenfehler bei der Berechnung im Hintergrund ({msg}). Das Modell ist unverändert, die Hintergrund-Berechnung wurde neu gestartet. Bitte den Schritt noch einmal versuchen, eventuell mit etwas anderer Auswahl.', { msg: e.raw || e.message });
+  state.wasmBroken = true;
+  return tl('Interner Rechenfehler in der Geometrie-Bibliothek ({msg}). Der letzte Schritt wurde nicht übernommen. Zur Sicherheit bitte die Teile jetzt als 3MF sichern und das Fenster neu laden (Strg+R), bevor du weiterarbeitest.', { msg: e.message || e });
+}
+// File name part from a model or project name: letters, digits, _ and - only, so a name taken from a file can
+// never contain a folder, a drive or characters Windows does not allow
+export function safeFileName(s, fallback = 'modell') {
+  return String(s ?? '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || fallback;
+}
+export function reportError(e) { console.error(e); status(errText(e), 'error'); }
+export function workerError(data) { const e = new Error(data.msg); if (data.wasm) { e.wasm = true; e.inWorker = true; e.raw = data.msg; } return e; }
+
+export function status(msg, kind = 'info') {
+  const el = $('status');
+  el.textContent = msg;
+  el.dataset.kind = kind;
+}
+export function busy(msg, fn) {
+  status(msg, 'busy');
+  document.body.classList.add('is-busy');
+  return new Promise((res) => setTimeout(() => {
+    let r;
+    try { r = fn(); }
+    catch (e) { reportError(e); document.body.classList.remove('is-busy'); res(null); return; }
+    if (r && typeof r.then === 'function') {
+      // Computation in the background: the window stays responsive, "busy" ends when it is done
+      r.then(res, (e) => { reportError(e); res(null); }).finally(() => document.body.classList.remove('is-busy'));
+      return;
+    }
+    document.body.classList.remove('is-busy'); res(r);
+  }, 30));
+}
+export function setWasmBin(v) { wasmBin = v; return v; }
+export function setW(v) { W = v; return v; }
+export function setDownloads(v) { downloads = v; return v; }
+
+// Wire up event handlers and initial state; called once from app.js
+export function setupContext() {
+  window.addEventListener('error', (ev) => { if (isWasmError(ev.error || { message: ev.message })) reportError(ev.error || new Error(ev.message)); });
+  window.addEventListener('unhandledrejection', (ev) => { if (isWasmError(ev.reason)) reportError(ev.reason); });
+}

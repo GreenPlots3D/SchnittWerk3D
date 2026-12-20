@@ -1,0 +1,27 @@
+# Checks every push for personal data, local paths and credentials. Private names are not written in the
+# repository: they come from the repository secret PRIVATE_PATTERNS (an extended regular expression).
+name: Privacy and secrets scan
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Personal data, local paths, credentials, forbidden files
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: bash tools/privacy-scan.sh
+      - name: Gitleaks (known key formats, whole history)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

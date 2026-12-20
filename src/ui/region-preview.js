@@ -1,0 +1,390 @@
+// Region cut preview: caps, inserts, inside tests and the selection overlay
+import * as THREE from 'three';
+import * as C from '../core.js';
+import * as R from '../region.js';
+import { $, fmt, state, lassoLike } from './context.js';
+import { getRegionWorker, reg, regionWorkerCall } from './region-tool.js';
+import { JOINT_TYPES } from './joint-tool.js';
+import { capConn, CONN_TYPES, connOpts, connParams, capTypeAt, isPegLike, manualFor, placing, updatePlaceBox } from './connectors.js';
+import { pushEdit } from './history.js';
+import { previewGroup, scene } from './scene.js';
+import { updatePlanePreview } from './cut-plane.js';
+import { lineLoop } from './suggest.js';
+import { drawLasso, strokeLines } from './lasso.js';
+import { brush } from './brush.js';
+import { updateHint } from './modes.js';
+import { tl } from '../i18n.js';
+
+// Stub of a flat cut face at line i: switched by the user, otherwise on for the main seams only
+export const stubOn = (cap, i) => !!(cap.flush && cap.flush.sunk && (reg.capStub[i] ?? cap.flush.auto ?? true));
+export function insOpts() { return { depth: Number($('insDepth').value), angle: Number($('insAngle').value), tol: Number($('insTol').value) }; }
+// Options of a flat separation line; tol is the clearance of the stub ("Gerade" with a stub length)
+export function capOpts() {
+  return { height: 8, taper: 8, size: 0.55, tol: Number($('plugTol').value), wall: Number($('connWall').value), key: false };
+}
+
+export function renderRegionPanel() {
+  if (typeof updatePlaceBox === 'function' && $('connPlaceBox')) updatePlaceBox();
+  const ul = $('capList'); if (!ul) return;
+  ul.textContent = '';
+  const plan = reg.plan;
+  const nSel = reg.seeds.filter((s) => s.label === 1).length, nExc = reg.seeds.length - nSel;
+  $('seedInfo').textContent = tl('{a} auswählen · {b} ausschließen', { a: nSel, b: nExc });
+  const ready = !!(plan && plan.caps.length);
+  $('regionStep2').hidden = !ready || !!reg.paint;
+  $('capListHelp').hidden = !(plan && plan.caps.length > 1);
+  $('paintApply').disabled = !(reg.paint && reg.lab && reg.lab.some((v) => v));
+  const st = $('stepper').children;
+  st[0].className = ready ? 'done' : 'active'; st[1].className = ready ? 'active' : ''; st[2].className = '';
+  const partR = state.parts[reg.partIdx];
+  if (reg.lab && partR?.topo) {
+    const T = partR.topo; let a = 0, tot = 0; for (let f = 0; f < T.nT; f++) { tot += T.area[f]; if (reg.lab[f]) a += T.area[f]; }
+    $('selInfo').textContent = tl('Auswahl: {p} % der Oberfläche', { p: fmt(100 * a / tot, 0) });
+  } else $('selInfo').textContent = tl('Noch nichts ausgewählt');
+  if (state.mode === 'region') updateHint();
+  if (!plan) return;
+  const part = state.parts[reg.partIdx];
+  plan.caps.forEach((cap, i) => {
+    const pv = capPreviewCached(part.topo, plan, cap, capOpts());
+    const li = document.createElement('li'); li.className = 'caprow';
+    const t = document.createElement('span'); t.className = 'sugtitle'; t.textContent = tl('Trennlinie {i}', { i: i + 1 });
+    const d = document.createElement('span'); d.className = 'sugdesc';
+    const ty = capTypeAt(i);
+    const sunk = !!(cap.flush && cap.flush.sunk && ty !== 'insert'), stub = sunk && stubOn(cap, i);
+    const noPlug = ty === 'plug' && part.mesh && !plugFits(part, pv);
+    let extra = '';
+    if (CONN_TYPES.includes(ty) && part.mesh && manualFor(cap)) { const co = capConn(ty, cap); const ps = capPins(part, cap, co); const nb = ps.filter((x) => x.bad).length; extra = ' · ' + (nb ? tl('{n} {what} selbst gesetzt, {bad} davon mit zu wenig Wand (rot)', { n: ps.length, what: connParams[ty].name, bad: nb }) : tl('{n} {what} selbst gesetzt', { n: ps.length, what: connParams[ty].name })); if (nb) d.classList.add('warn'); }
+    else if (CONN_TYPES.includes(ty) && part.mesh) { const co = connOpts(ty); const n = capPins(part, cap, co).length; extra = ' · ' + (n ? tl('{k} von {n} {what} passen', { k: Math.min(n, co.count), n: co.count, what: connParams[ty].name }) : ty === 'magnet' ? tl('Fläche zu gewölbt oder zu klein für Magnete (brauchen eine ebene Auflage)') : tl('zu wenig Platz für {what}', { what: connParams[ty].name })); if (!n) d.classList.add('warn'); }
+    if (ty === 'insert') { const io = insOpts(); extra += ' · ' + tl('Einsatz {d} mm tief, {a}°, Toleranz {t} mm', { d: fmt(io.depth), a: fmt(io.angle, 0), t: fmt(io.tol, 2) }); }
+    const flushTxt = !cap.flush || ty === 'insert' || (sunk && !stub) ? '' : cap.flush.plane && cap.flush.tooSmall ? ' · ' + tl('Stummel zu klein, bitte Größe erhöhen') : cap.flush.plane ? ' · ' + tl('Stummel {d} mm unter der Linie', { d: fmt(cap.flush.depth) }) + (cap.flush.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt(cap.flush.angle, 0) }) : '') + (cap.flush.tilted ? ', ' + tl('geneigt') : '') + (cap.flush.round ? ', ' + tl('rund') : '') + (cap.flush.size < 1 ? `, ${fmt(cap.flush.size * 100, 0)} %` : '') : ' · ' + tl('bündig mit der Fläche darunter');
+    d.textContent = tl('Fläche {a} cm² · Ø innen {d} mm', { a: fmt(pv.area / 100), d: fmt(pv.inscribedR * 2, 0) }) + (flushTxt || (cap.film || cap.dome ? ' · ' + tl('gewölbt') : '')) + (noPlug ? ' · ' + tl('zu dünn für einen Zapfen, bleibt flach') : '') + extra;
+    if (noPlug || (sunk && stub && cap.flush.tooSmall)) d.classList.add('warn');
+    li.append(t);
+    if (plan.caps.length > 1) { // with several lines each one can be cut as an insert or flat
+      const sel = document.createElement('select'); sel.setAttribute('aria-label', tl('Schnittart Trennlinie {i}', { i: i + 1 }));
+      for (const [v, l] of [['flat', $('cutFace').value === 'plane' ? tl('Gerade') : tl('Folgt der Linie')], ['insert', tl('Einsatz')]]) { const o = document.createElement('option'); o.value = v; o.textContent = l; sel.append(o); }
+      sel.value = ty === 'insert' ? 'insert' : 'flat';
+      sel.onchange = () => { pushEdit(tl('Schnittart {i}', { i: i + 1 })); reg.capTypes[i] = sel.value; renderRegionPanel(); updatePlanePreview(); };
+      li.append(sel);
+    }
+    if (sunk) { // stub on or off for this line
+      const lb = document.createElement('label'); lb.className = 'inline'; lb.title = tl('Stummel an dieser Trennlinie. Aus: Die Schnittfläche folgt hier der Linie.');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = stub; cb.setAttribute('aria-label', tl('Stummel an Trennlinie {i}', { i: i + 1 }));
+      cb.onchange = () => { pushEdit(tl('Stummel {i}', { i: i + 1 })); reg.capStub[i] = cb.checked; renderRegionPanel(); updatePlanePreview(); };
+      lb.append(cb, ' ' + tl('Stummel')); li.append(lb);
+    }
+    li.append(d); ul.append(li);
+  });
+}
+
+// Is a point inside the part? (ray upward, count intersections)
+export const insideRay = new THREE.Raycaster();
+// Point inside the model? Vertical ray upward; triangles are looked up via a grid in the top view, so the test
+// does not check every triangle.
+export function insideGrid(part) {
+  const obj = part.pick || part.mesh, g = obj.geometry;
+  if (part._ins && part._ins.g === g) return part._ins;
+  const P = g.getAttribute('position').array, I = g.index ? g.index.array : null;
+  const r = R.buildInsideGrid(P, I);
+  part._ins = Object.assign(r, { g, P, vid: I ? (t, k) => I[t * 3 + k] : (t, k) => t * 3 + k });
+  return part._ins;
+}
+// Build the grid for "point inside the model?" once in the worker before the first separation lines appear, so
+// it does not block the window on the first lasso/magic wand.
+export function prepInsideGrid(part) {
+  const obj = part && (part.pick || part.mesh); if (!obj) return;
+  const g = obj.geometry;
+  if ((part._ins && part._ins.g === g) || part._insPending === g || !getRegionWorker()) return;
+  part._insPending = g;
+  const P = g.getAttribute('position').array, I = g.index ? g.index.array : null;
+  const msg = { job: 'insideGrid', P: Float32Array.from(P), I: I ? Uint32Array.from(I) : null }, tr = [msg.P.buffer];
+  if (msg.I) tr.push(msg.I.buffer);
+  regionWorkerCall(msg, tr).then((r) => {
+    if (part._insPending === g) part._insPending = null;
+    if ((part.pick || part.mesh)?.geometry !== g || (part._ins && part._ins.g === g)) return;
+    part._ins = Object.assign(r.grid, { g, P, vid: I ? (t, k) => I[t * 3 + k] : (t, k) => t * 3 + k });
+  }).catch(() => { if (part._insPending === g) part._insPending = null; });
+}
+export function pointInside(part, pLocal) {
+  const S = insideGrid(part);
+  // offset by a tiny amount so the ray never hits an edge or vertex exactly
+  const x = pLocal[0] + S.sx * 1.234e-4, y = pLocal[1] + S.sy * 2.345e-4, z = pLocal[2];
+  const i = Math.floor((x - S.x0) / S.sx), j = Math.floor((y - S.y0) / S.sy);
+  if (i < 0 || j < 0 || i >= S.G || j >= S.G) return false;
+  const c = j * S.G + i, P = S.P; let n = 0;
+  for (let q = S.start[c]; q < S.start[c + 1]; q++) {
+    const t = S.list[q], a = S.vid(t, 0) * 3, b = S.vid(t, 1) * 3, d = S.vid(t, 2) * 3;
+    const ax = P[a] - x, ay = P[a + 1] - y, bx = P[b] - x, by = P[b + 1] - y, cx = P[d] - x, cy = P[d + 1] - y;
+    const w0 = bx * cy - by * cx, w1 = cx * ay - cy * ax, w2 = ax * by - ay * bx;
+    if (!((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))) continue;
+    const zz = (w0 * P[a + 2] + w1 * P[b + 2] + w2 * P[d + 2]) / (w0 + w1 + w2);
+    if (zz > z) n++;
+  }
+  return n % 2 === 1;
+}
+export const capPrevCache = new Map();
+export function capPrevKey(T, o, cap) { return (T.uid || 0) + '|' + JSON.stringify(o) + '|' + cap.loop.join(','); }
+function capPreviewCached(T, plan, cap, o) {
+  const key = capPrevKey(T, o, cap);
+  let pv = capPrevCache.get(key);
+  if (!pv) { pv = R.capPreview(T, plan, cap, o); if (capPrevCache.size > 60) capPrevCache.delete(capPrevCache.keys().next().value); capPrevCache.set(key, pv); }
+  return pv;
+}
+export function topoNormals(T) { return T.vnCache || (T.vnCache = R.vertexNormals(T)); }
+// Coarse pre-check for the preview: centre and tip of the pin must lie inside the model
+function plugFits(part, pv) {
+  for (const t of [0.5, 0.95]) { const q = pv.base.map((x, k) => x + pv.dir[k] * pv.h * t); if (!pointInside(part, q)) return false; }
+  return pv.r0 >= 1;
+}
+
+// Connector preview on a separation line (no boolean operations, wall thickness checked via ray tests)
+// Wall thickness check via ray tests: both ends (plus wall) and four rim points must lie inside the model
+// Show magnets individually at real size in the preview: one per part, each at the cut face
+export function magnetPair(m, co) {
+  if (co.mode !== 'magnet') return;
+  const ax = new THREE.Vector3(0, 1, 0).applyQuaternion(m.quaternion);
+  m.position.addScaledVector(ax, -(co.length / 2 + co.tol));
+  const m2 = m.clone(); m2.material = m.material.clone(); m2.position.addScaledVector(ax, co.length + 2 * co.tol); previewGroup.add(m2);
+}
+export function pinFits(part, pin, co) {
+  const span = co.mode === 'magnet' ? co.length + co.tol : co.length / 2 + co.depthExtra;
+  const ref = Math.abs(pin.axis[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const u = new THREE.Vector3(...ref).cross(new THREE.Vector3(...pin.axis)).normalize(), v = new THREE.Vector3(...pin.axis).cross(u);
+  const r = co.radius + co.tol + co.wall;
+  const pts = [];
+  for (const sg of [1, -1]) pts.push(pin.p.map((x, k) => x + pin.axis[k] * sg * (span + co.wall)));
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const sg of [0.9, -0.9]) pts.push(pin.p.map((x, k) => x + pin.axis[k] * sg * span + (u.getComponent(k) * a + v.getComponent(k) * b) * r));
+  return pts.every((q) => pointInside(part, q));
+}
+export function capPins(part, cap, co) {
+  const key = JSON.stringify(co);
+  cap.pinCache = cap.pinCache || {};
+  if (cap.pinCache[key]) return cap.pinCache[key];
+  const raw = R.capPinPreview(part.topo, reg.plan, cap, co);
+  const ok = co.pins && co.pins.length ? raw.map((pin) => ({ ...pin, bad: !pinFits(part, pin, co) })) : raw.filter((pin) => pinFits(part, pin, co)).slice(0, co.count);
+  cap.pinCache[key] = ok;
+  return ok;
+}
+
+function selectionField(T) {
+  const nV = T.pos.length / 3, sum = new Float32Array(nV), tot = new Float32Array(nV);
+  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (reg.lab[f]) sum[v] += a; } }
+  let w = new Float32Array(nV); for (let v = 0; v < nV; v++) w[v] = tot[v] ? sum[v] / tot[v] : 0;
+  // average once, only at the boundary
+  const acc = new Float32Array(nV), cnt = new Float32Array(nV);
+  for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; const m = (w[a] + w[b] + w[c]) / 3; acc[a] += m; acc[b] += m; acc[c] += m; cnt[a]++; cnt[b]++; cnt[c]++; }
+  for (let v = 0; v < nV; v++) if (w[v] > 0 && w[v] < 1 && cnt[v]) w[v] = 0.5 * w[v] + 0.5 * acc[v] / cnt[v];
+  // Painted strokes: their real brush field instead of triangle averaging (also after releasing)
+  let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
+  const exact = true;
+  reg.ops.forEach((o, i) => {
+    if (!exact || o.kind !== 'brush' || !o.fv) return;
+    const free = i > lastOther; // no magic wand/lasso came afterwards: the stroke applies without restriction
+    if (o.op === 'sub') { for (let j = 0; j < o.fv.length; j++) { const v = o.fv[j]; if (v < nV && (free || w[v] < 1)) w[v] = Math.min(w[v], 1 - o.fval[j]); } }
+    else for (let j = 0; j < o.fv.length; j++) { const v = o.fv[j]; if (v < nV && (free || w[v] > 0) && o.fval[j] > w[v]) w[v] = o.fval[j]; }
+  });
+  // While painting: real brush distance
+  const painting = brush.active && brush.field && brush.part === reg.partIdx;
+  if (painting) {
+    const bf = brush.field;
+    if (brush.op === 'sub') { for (let v = 0; v < nV; v++) if (bf[v] > 0) w[v] = Math.min(w[v], 1 - bf[v]); }
+    else for (let v = 0; v < nV; v++) if (bf[v] > w[v]) w[v] = bf[v];
+  }
+  // Edge of the brush strokes: the selection consists of whole triangles, whose corners stick out of the round
+  // brush edge as teeth. Along the edge, the distance to the stroke itself decides (as on the original when
+  // cutting); only strokes no magic wand or lasso came after
+  const freeOps = reg.ops.filter((o, i) => o.kind === 'brush' && i > lastOther && o.stamps);
+  const strokes = freeOps.map((o) => ({ stamps: o.stamps, r: o.r, op: o.op }));
+  if (painting && brush.stamps && brush.stamps.length) strokes.push({ stamps: brush.stamps, r: brush.r, op: brush.op });
+  const bd = strokes.length ? R.brushDistance(strokes, 2.5 * (T.refLen || 0.5)) : null;
+  if (bd) {
+    const soft = 0.75 * (T.refLen || 0.5), P = T.pos;
+    // Only where the strokes painted (their triangles plus one ring): the distance is measured straight through
+    // space, so elsewhere it would also reach neighbouring surfaces the brush never touched
+    const foot = new Uint8Array(T.nT), mark = (f) => { foot[f] = 1; for (let k = 0; k < 3; k++) { const g = T.nbr[f * 3 + k]; if (g >= 0) foot[g] = 1; } };
+    for (const o of freeOps) for (const f of o.faces) if (f < T.nT) mark(f);
+    if (painting) for (const f of brush.faces) if (f < T.nT) mark(f);
+    // along the edge plus one ring of triangles around it (teeth whose corners are fully selected)
+    const near = new Uint8Array(nV);
+    for (let f = 0; f < T.nT; f++) {
+      if (!foot[f]) continue;
+      const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2];
+      const lo = Math.min(w[a], w[b], w[c]), hi = Math.max(w[a], w[b], w[c]);
+      if (hi > 0 && lo < 1) { near[a] = 1; near[b] = 1; near[c] = 1; }
+    }
+    for (let v = 0; v < nV; v++) {
+      if (!near[v]) continue;
+      const phi = bd(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]); if (phi === null) continue;
+      w[v] = Math.min(1, Math.max(0, 0.5 - phi / (2 * soft)));
+    }
+  }
+  return w;
+}
+export let activeOverlay = null;
+function regionOverlay(part, T) {
+  if (T.ov) { activeOverlay = T.ov; return T.ov; }
+  if (activeOverlay) { scene.remove(activeOverlay.mesh); activeOverlay.g.dispose(); activeOverlay.mesh.material.dispose(); if (activeOverlay.T) delete activeOverlay.T.ov; activeOverlay = null; }
+  const vn0 = topoNormals(T), lift0 = part.hi ? T.refLen * 0.2 : 0, nV = T.pos.length / 3;
+  const pos = new Float32Array(T.pos.length);
+  for (let i = 0; i < T.pos.length; i++) pos[i] = T.pos[i] + vn0[i] * lift0;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(vn0), 3));
+  const ca = new Uint8Array(nV * 4).fill(255);
+  const col = new THREE.BufferAttribute(ca, 4, true); col.setUsage(THREE.DynamicDrawUsage); g.setAttribute('color', col);
+  const idx = new THREE.BufferAttribute(new Uint32Array(T.nT * 3), 1); idx.setUsage(THREE.DynamicDrawUsage); g.setIndex(idx);
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, vertexColors: true, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }));
+  mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.visible = false;
+  scene.add(mesh);
+  T.ov = activeOverlay = { g, mesh, col, idx, T };
+  return T.ov;
+}
+const pathOp = () => (reg.ops.length === 1 && reg.ops[0].kind === 'lasso' && reg.ops[0].op !== 'sub' && Array.isArray(reg.ops[0].straight) && reg.ops[0].straight.every(Boolean) ? reg.ops[0] : null);
+const pathStrokes = () => reg.plan && reg.tool === 'path' && reg.lasso.closed && reg.lasso.nrm && reg.lasso.nrm.length === reg.lasso.segs.length && pathOp();
+const pathOnly = () => pathStrokes() && !reg.plan.caps.some((c) => c.flushLine);
+// A path selection is shown on a copy of the working mesh whose triangles are split along the strokes, so the
+// coloured area ends exactly at the line instead of at the nearest triangle edges
+let pathArea = null;
+function pathAreaMesh(part, T, op) {
+  const key = (T.uid || 0) + '|' + JSON.stringify(op.pts) + '|' + JSON.stringify(op.straight);
+  if (pathArea && pathArea.key === key) return pathArea.mesh;
+  if (pathArea && pathArea.mesh) { pathArea.mesh.geometry.dispose(); }
+  pathArea = { key, mesh: null };
+  let sp = null;
+  try { sp = R.splitAlongPaths(T, [{ pts: op.pts, nrm: op.straight }]); } catch (e) { sp = null; }
+  if (!sp || !sp.loops[0]) { return null; }
+  const T2 = R.buildTopo({ numProp: 3, vertProperties: sp.pos, triVerts: sp.tri });
+  const pref = new Uint8Array(T2.nT); for (let f = 0; f < T2.nT; f++) pref[f] = reg.lab[sp.parent[f]] ? 1 : 0;
+  const lab = R.regionFromLoop(T2, sp.loops[0], pref);
+  if (!lab) return null;
+  const vn = R.vertexNormals(T2), lift = part.hi ? T.refLen * 0.2 : 0, used = new Int32Array(sp.pos.length / 3).fill(-1), pos = [], nrm = [], idx = [];
+  for (let f = 0; f < T2.nT; f++) {
+    if (!lab[f]) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = sp.tri[f * 3 + k];
+      if (used[v] < 0) { used[v] = pos.length / 3; for (let j = 0; j < 3; j++) { pos.push(sp.pos[v * 3 + j] + vn[v * 3 + j] * lift); nrm.push(vn[v * 3 + j]); } }
+      idx.push(used[v]);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3)); g.setIndex(idx);
+  const mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
+  pathArea.mesh = mesh;
+  return mesh;
+}
+export function renderRegionPreview() {
+  const part = state.parts[reg.partIdx];
+  if (!part || !part.topo) return;
+  const T = part.topo, off = part.mesh.position;
+  const s = C.bbox(part.m).size; const rMark = Math.max(0.4, Math.hypot(...s) / 320);
+  for (const sd of reg.tool === 'auto' ? reg.seeds : []) {
+    const mk = new THREE.Mesh(new THREE.SphereGeometry(rMark, 16, 12), new THREE.MeshBasicMaterial({ color: sd.label ? 0x22c55e : 0xef4444, depthTest: false }));
+    mk.position.set(...sd.p).add(off); mk.renderOrder = 12; previewGroup.add(mk);
+  }
+  if (lassoLike(reg.tool)) drawLasso(part, T, off, rMark);
+  if (!reg.lab) return;
+  // Colour the selected area
+  // Smooth-shaded and slightly lifted above the surface, so it stays visible above the finer original
+  // The area is a fixed mesh uploaded to the GPU only once; per frame only opacity and the triangle list change.
+  const pop = pathOp(), pm = pop && !(brush.active && brush.part === reg.partIdx) ? pathAreaMesh(part, T, pop) : null;
+  if (pm) {
+    if (activeOverlay) activeOverlay.mesh.visible = false;
+    pm.material = new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+    pm.position.copy(off); previewGroup.add(pm);
+  }
+  const ov = regionOverlay(part, T);
+  const w = selectionField(T);
+  const nV = w.length, col = ov.col.array, idx = ov.idx.array;
+  for (let v = 0; v < nV; v++) col[v * 4 + 3] = Math.round(Math.min(1, Math.max(0, w[v])) * 255);
+  let n = 0;
+  for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
+  ov.col.needsUpdate = true;
+  ov.idx.clearUpdateRanges(); ov.idx.addUpdateRange(0, Math.max(1, n)); ov.idx.needsUpdate = true;
+  ov.g.setDrawRange(0, n);
+  ov.mesh.position.copy(off); ov.mesh.visible = n > 0 && !pm;
+  // Separation lines just above the surface
+  const lift = T.refLen * 0.6;
+  const hasBrush = reg.ops.some((o) => o.kind === 'brush');
+  if (hasBrush) {
+    // With the brush: show the line where the round edge really lies (across the triangles)
+    const vn = topoNormals(T), seg = R.isoSegments(T, w), arr = new Float32Array(seg.length * 3);
+    seg.forEach((p, i) => { const a = p[3], b = p[4]; for (let k = 0; k < 3; k++) arr[i * 3 + k] = p[k] + (vn[a * 3 + k] + vn[b * 3 + k]) * 0.5 * lift; });
+    const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    const l = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff })); l.position.copy(off); l.renderOrder = 9; previewGroup.add(l);
+  } else if (pathOnly()) {
+    // A line drawn with the path tool alone: show its strokes exactly as they will be cut
+    const L = reg.lasso, n = L.pts.length;
+    L.segs.forEach((sg, i) => { if (sg && L.nrm[i]) previewGroup.add(strokeLines(T, L.pts[i].p, L.pts[(i + 1) % n].p, L.nrm[i], sg, off, 0xffffff, 9)); });
+  } else if (reg.plan) reg.plan.loops.forEach((loop, li) => {
+    const vn = topoNormals(T);
+    // Flush cut: the edge is where the model crosses the support surface, not the line itself
+    const fc = reg.plan.caps[li];
+    if (fc && fc.flushLine && capTypeAt(li) !== 'insert' && (!fc.flush.sunk || stubOn(fc, li))) {
+      const sunk = fc.flush && fc.flush.sunk;
+      const segs = (arr, mat, order) => { const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3)); const l = new THREE.LineSegments(g2, mat); l.position.copy(off); l.renderOrder = order; previewGroup.add(l); };
+      if (!sunk) segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffffff }), 9);
+      else {
+        // The stub lies inside the model and is drawn through it: a faint body for direction and length, its end
+        // and edges, and in front the outline where it enters the rest (the size of the receptacle), so it can be
+        // judged against the line around it
+        if (fc.flushSolid) {
+          const g3 = new THREE.BufferGeometry(); g3.setAttribute('position', new THREE.BufferAttribute(fc.flushSolid, 3)); g3.computeVertexNormals();
+          const sm = new THREE.Mesh(g3, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+          sm.position.copy(off); sm.renderOrder = 10; previewGroup.add(sm);
+        }
+        segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffb347, depthTest: false, transparent: true, opacity: 0.7 }), 10);
+        if (fc.flushTop) segs(fc.flushTop, new THREE.LineBasicMaterial({ color: 0xffd27a, depthTest: false }), 11);
+      }
+      if (!sunk) return; // sunk: the line itself stays the visible seam and is drawn as well
+    }
+    if (pathStrokes()) {
+      // sunk stub with a path line: the visible seam is the drawn strokes themselves
+      if (li === 0) { const L = reg.lasso, n = L.pts.length; L.segs.forEach((sg, i) => { if (sg && L.nrm[i]) previewGroup.add(strokeLines(T, L.pts[i].p, L.pts[(i + 1) % n].p, L.nrm[i], sg, off, 0xffffff, 9)); }); }
+      return;
+    }
+    const Pp = reg.plan.T.pos;
+    const pts = loop.map((v) => new THREE.Vector3(Pp[v * 3] + vn[v * 3] * lift, Pp[v * 3 + 1] + vn[v * 3 + 1] * lift, Pp[v * 3 + 2] + vn[v * 3 + 2] * lift).add(off));
+    const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xffffff }));
+    l.renderOrder = 9; previewGroup.add(l);
+  });
+  // Cut faces and tapered pins
+  if (reg.plan) reg.plan.caps.forEach((cap0, i) => {
+    // Inserts are built from the line itself, also when the line sits on a support surface
+    const cap = cap0.flush && (capTypeAt(i) === 'insert' || (cap0.flush.sunk && !stubOn(cap0, i))) ? R.withoutFlush(cap0) : cap0;
+    const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(R.capPositions(T, reg.plan, cap), 3)); cg.computeVertexNormals();
+    // While placing, the cut face is drawn visibly above the model so you can see where you click
+    const cm = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0x2ee59d, transparent: true, opacity: placing ? 0.9 : 0.75, side: THREE.DoubleSide, depthWrite: false, depthTest: !placing }));
+    cm.position.copy(off); cm.renderOrder = placing ? 12 : 8; cm.userData.capIdx = i; previewGroup.add(cm);
+    // The stub body already shows the end face
+    if (!placing && cap.flush && cap.flush.sunk && cap.flushSolid) cm.visible = false;
+    const ty = capTypeAt(i);
+    if (CONN_TYPES.includes(ty) && !JOINT_TYPES.includes(ty)) {
+      const co = capConn(ty, cap);
+      for (const pin of capPins(part, cap, co)) {
+        const len = co.length;
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(co.radius, co.radius, len, 20), new THREE.MeshStandardMaterial({ color: pin.bad ? 0xff4d4d : 0xffffff, emissive: pin.bad ? 0x550000 : 0x444444, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
+        m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...pin.axis));
+        const c0 = new THREE.Vector3(...pin.p); if (isPegLike(co.mode)) c0.addScaledVector(new THREE.Vector3(...pin.axis), len / 4);
+        m.position.copy(c0).add(off); m.renderOrder = 13; previewGroup.add(m); magnetPair(m, co);
+      }
+    }
+    if (ty === 'insert') {
+      // Bottom of the pocket as a line (visible through the model)
+      let loops = []; try { loops = R.insertOutline(cap, insOpts()); } catch { loops = []; }
+      for (const lp of loops) {
+        const l = lineLoop(lp, 0xffb020, off); previewGroup.add(l);
+      }
+    }
+    if (ty === 'plug') {
+      const pv = capPreviewCached(T, reg.plan, cap, capOpts());
+      // Only show it when the pin sits in the material of the other part (otherwise it cannot fit anyway)
+      if (!plugFits(part, pv)) return;
+      const fg = new THREE.CylinderGeometry(pv.r1, pv.r0, pv.h, 40, 1);
+      const fm = new THREE.Mesh(fg, new THREE.MeshStandardMaterial({ color: 0x2ee59d, emissive: 0x0b5d3c, roughness: 0.4, transparent: true, opacity: 0.45, depthTest: false, depthWrite: false }));
+      fm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...pv.dir));
+      fm.position.set(...pv.base).addScaledVector(new THREE.Vector3(...pv.dir), pv.h / 2).add(off);
+      fm.renderOrder = 13; previewGroup.add(fm);
+    }
+  });
+}

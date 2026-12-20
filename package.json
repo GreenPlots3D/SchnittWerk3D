@@ -1,0 +1,67 @@
+{
+  "name": "schnittwerk-3d",
+  "productName": "Schnittwerk 3D",
+  "version": "0.1.0",
+  "description": "Schnittwerk 3D",
+  "author": "GreenPlots3D",
+  "main": "electron/main.js",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "build:web": "node build.mjs --web",
+    "test": "node --max-old-space-size=8192 tests/regression.mjs",
+    "test:ui": "node tests/ui.mjs",
+    "start": "node build.mjs && electron .",
+    "dist": "node build.mjs && electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "manifold-3d": "3.3.2",
+    "occt-import-js": "0.0.23",
+    "three": "0.170.0"
+  },
+  "build": {
+    "appId": "de.schnittwerk.app",
+    "productName": "Schnittwerk 3D",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "electron/**",
+      "build/**",
+      "!build/schnittwerk-web.html"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "multiLanguageInstaller": true,
+      "installerLanguages": [
+        "de_DE",
+        "en_US"
+      ],
+      "displayLanguageSelector": true,
+      "include": "resources/installer.nsh",
+      "artifactName": "Schnittwerk-3D-Setup-${version}.${ext}"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "copyright": "Copyright © 2026 GreenPlots3D",
+    "publish": null
+  }
+}

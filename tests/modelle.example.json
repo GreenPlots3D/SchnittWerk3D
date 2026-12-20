@@ -1,0 +1,10 @@
+{
+  "ordner": "/path/to/your/models",
+  "modelle": [
+    {
+      "name": "Figure",
+      "datei": "figure.stl",
+      "schnitthoehe": 0.5
+    }
+  ]
+}

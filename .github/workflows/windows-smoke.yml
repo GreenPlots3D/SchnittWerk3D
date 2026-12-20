@@ -1,0 +1,53 @@
+# Builds the Windows setup on a real Windows machine, installs it silently, starts the installed app and records
+# start time and memory use. Uploads the setup, the app's start log and the measurements.
+name: Windows setup smoke test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build setup
+        run: npm run dist
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Schnittwerk 3D.exe' | Select-Object -First 1 | ForEach-Object { "APP_EXE=$($_.FullName)" >> $env:GITHUB_ENV }
+      - name: Screen size for the scaling pictures
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Start installed app and measure
+        run: |
+          npm i --no-save playwright@1.63.0
+          node tests/desktop-smoke.cjs
+      - name: Collect start log
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:APPDATA\Schnittwerk 3D\start.log" -Destination . -ErrorAction SilentlyContinue
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-smoke
+          path: |
+            release/Schnittwerk-3D-Setup-*.exe
+            smoke-result.json
+            start.log
+          retention-days: 7
