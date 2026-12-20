@@ -1,10 +1,12 @@
-# Builds the Windows installer for a version tag (v1.2.3 or v1.2.3-beta.1) and creates a DRAFT release with the
-# installer, its SHA-256 checksum and the notes from .github/release-notes/<tag>.md. The draft is published by hand.
+# Builds the Windows installer and creates a DRAFT release with the installer, its SHA-256 checksum and the notes
+# from .github/release-notes/<tag>.md. Started by a version tag (v1.2.3 or v1.2.3-beta.1) or by hand ("Run workflow"
+# in the Actions tab), which uses the version in package.json; the tag is then created when the draft is published.
 name: Release draft
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,11 +23,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Tag must match package.json
+      - name: Version from package.json, must match a pushed tag
         shell: pwsh
         run: |
           $v = (Get-Content package.json | ConvertFrom-Json).version
-          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package.json version $v" }
+          if ('${{ github.ref_type }}' -eq 'tag' -and "v$v" -ne '${{ github.ref_name }}') { throw "Tag ${{ github.ref_name }} does not match package.json version $v" }
+          "RELEASE_TAG=v$v" >> $env:GITHUB_ENV
       - run: npm ci
       - name: Privacy and secrets scan
         shell: bash
@@ -39,12 +42,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = '${{ github.ref_name }}'
+          $tag = $env:RELEASE_TAG
           $exe = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
           $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
           $notes = Get-Content ".github/release-notes/$tag.md" -Raw
           $notes += "`n---`n`n**SHA-256** ``$($exe.Name)``:`n``````n$sha`n``````n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
-          $ghArgs = @($tag, $exe.FullName, '--draft', '--verify-tag', '--title', "Schnittwerk 3D $($tag.TrimStart('v'))", '--notes-file', 'notes.md')
+          $ghArgs = @($tag, $exe.FullName, '--draft', '--target', '${{ github.sha }}', '--title', "Schnittwerk 3D $($tag.TrimStart('v'))", '--notes-file', 'notes.md')
           if ($tag -match '-') { $ghArgs += '--prerelease' }
           gh release create @args
