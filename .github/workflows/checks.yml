@@ -1,0 +1,103 @@
+# Checks for every pull request and every push to main. The release workflow runs the same checks first and
+# builds nothing if one of them fails.
+# - privacy: personal data, local paths and credentials (private names come from the repository secret
+#   PRIVATE_PATTERNS, an extended regular expression), plus gitleaks over the whole history
+# - dependencies: known vulnerabilities in every dependency, including the devDependencies that are bundled into
+#   the app (tools/audit-shipped.mjs), registry signatures, and on pull requests the dependencies a change adds
+# - regression: geometry core on a generated test model (tests/ci-model.mjs)
+# - ui: every tool once in the built web version (tests/ui.mjs)
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    secrets:
+      PRIVATE_PATTERNS:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Personal data, local paths, credentials, forbidden files
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: bash tools/privacy-scan.sh
+      - name: Gitleaks (known key formats, whole history)
+        run: |
+          curl -sSfLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  gitleaks.tar.gz" | sha256sum -c -
+          tar xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner --exit-code 1 .
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Known vulnerabilities (shipped packages and tooling)
+        run: node tools/audit-shipped.mjs
+      - name: Registry signatures of all installed packages
+        run: npm audit signatures
+      - name: Dependencies added by this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+        with:
+          fail-on-severity: moderate
+
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Generate test model
+        run: node tests/ci-model.mjs "$RUNNER_TEMP/models"
+      - name: Regression tests
+        run: npm test -- --config "$RUNNER_TEMP/models/modelle.json"
+
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build web version with the desktop security policy
+        run: npm run build:web
+        env:
+          SCHNITTWERK_CSP: '1'
+      - name: Browser for the test
+        run: |
+          npm i --no-save --ignore-scripts playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: User interface smoke test
+        run: npm run test:ui

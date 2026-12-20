@@ -1,0 +1,22 @@
+# Weekly update pull requests for npm packages and GitHub Actions. Every update goes through the checks in
+# .github/workflows/checks.yml before it can be merged. Patch and minor updates are grouped into one pull request
+# per ecosystem; major updates come one by one, because they can change behaviour (geometry kernel, Electron).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ['*']

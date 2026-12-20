@@ -63,3 +63,11 @@ npm i --no-save playwright && npx playwright install chromium   # once
 npm run build:web
 npm run test:ui
 ```
+
+## Continuous integration
+
+`.github/workflows/checks.yml` runs on every pull request and push to `main`, and as the first stage of every release:
+
+- regression tests on a generated model: `node tests/ci-model.mjs <folder>` writes the example figure as an STL file and a config, then `npm test -- --config <folder>/modelle.json`. Without a saved reference only the hard checks can fail;
+- the user interface smoke test on the web build with the desktop security policy (`SCHNITTWERK_CSP=1 npm run build:web`);
+- `node tools/audit-shipped.mjs`: dependency audit including the bundled devDependencies.
