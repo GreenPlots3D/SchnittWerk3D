@@ -9,6 +9,11 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    ignore:
+      # A new major version of the geometry kernel changes its API (manifold-3d 4 removed functions the cut code
+      # uses and no longer bundles for the browser); moving to it is planned as its own piece of work.
+      - dependency-name: manifold-3d
+        update-types: ['version-update:semver-major']
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
