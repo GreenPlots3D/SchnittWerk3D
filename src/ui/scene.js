@@ -27,4 +27,21 @@ export function resize() {
   camera.updateProjectionMatrix();
 }
 new ResizeObserver(resize).observe(viewport);
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+// Draw at full frame rate only while something happens (input, camera still gliding, a calculation running, status
+// text changing); otherwise a few frames per second are enough to show results that arrive without input. Keeps the
+// computer and battery from drawing the same picture 60 times a second.
+const IDLE_AFTER_MS = 2000, IDLE_FRAME_MS = 250;
+let lastActive = performance.now(), lastFrame = 0;
+export function requestRender() { lastActive = performance.now(); }
+for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup', 'dragover', 'drop', 'resize']) window.addEventListener(ev, requestRender, { capture: true, passive: true });
+new MutationObserver(requestRender).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+const statusEl = document.getElementById('status');
+if (statusEl) new MutationObserver(requestRender).observe(statusEl, { childList: true, characterData: true, subtree: true });
+renderer.setAnimationLoop(() => {
+  if (controls.update()) requestRender();
+  const now = performance.now();
+  const busy = document.body.classList.contains('is-busy') || document.body.classList.contains('working');
+  if (!busy && now - lastActive > IDLE_AFTER_MS && now - lastFrame < IDLE_FRAME_MS) return;
+  lastFrame = now;
+  renderer.render(scene, camera);
+});
