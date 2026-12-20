@@ -50,4 +50,4 @@ jobs:
           Set-Content -Path notes.md -Value $notes -Encoding utf8
           $ghArgs = @($tag, $exe.FullName, '--draft', '--target', '${{ github.sha }}', '--title', "Schnittwerk 3D $($tag.TrimStart('v'))", '--notes-file', 'notes.md')
           if ($tag -match '-') { $ghArgs += '--prerelease' }
-          gh release create @args
+          gh release create @ghArgs
