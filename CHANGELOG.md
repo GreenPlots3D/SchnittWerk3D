@@ -57,6 +57,7 @@ First public development snapshot.
 - Automatic privacy and secrets scan on every push (personal data, local paths, keys and tokens, forbidden files)
 
 ### Changed
+- 3D view: drawn at full frame rate only while something happens (input, camera movement, a running calculation); when idle four times a second, which saves processor, graphics and battery
 - Desktop app: the developer tools are no longer in the window menu; Ctrl+Shift+I still opens them
 - Building in connectors: the status line now names the computing time and, when the whole part had to be computed instead of the zone around the connectors, the reason
 - Exploded view "away from the centre": pieces cut out of a surface also come off their cut face instead of sliding along it; the pull direction of a cut face ignores the walls of inserts
