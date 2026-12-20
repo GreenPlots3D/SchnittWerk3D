@@ -56,6 +56,9 @@ jobs:
       - run: npm ci
       - name: Build installer
         run: npm run dist
+      - name: Fuses of the built app as configured
+        shell: bash
+        run: node tools/check-fuses.cjs "release/win-unpacked/Schnittwerk 3D.exe"
       - name: Checksum and release notes
         shell: pwsh
         env:
