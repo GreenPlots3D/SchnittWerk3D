@@ -16,7 +16,7 @@ const pkgOf = (file) => {
 
 const shipped = new Set(['electron', 'manifold-3d', 'occt-import-js']);
 for (const [entry, format] of [['src/app.js', 'esm'], ['src/worker.js', 'iife']]) {
-  const res = await esbuild.build({ entryPoints: [entry], bundle: true, format, platform: 'browser', external: ['module', 'fs', 'path', 'url'], write: false, metafile: true, logLevel: 'error' });
+  const res = await esbuild.build({ entryPoints: [entry], bundle: true, format, platform: 'browser', external: ['module', 'node:module', 'fs', 'path', 'url'], write: false, metafile: true, logLevel: 'error' });
   for (const file of Object.keys(res.metafile.inputs)) { const p = pkgOf(file); if (p) shipped.add(p); }
 }
 console.log(`Shipped packages: ${[...shipped].sort().join(', ')}`);

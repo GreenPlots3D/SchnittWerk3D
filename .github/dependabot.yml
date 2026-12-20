@@ -17,6 +17,9 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+        # The geometry kernel always gets its own pull request: even minor versions can change cut and selection
+        # results, so it is checked on real models before merging.
+        exclude-patterns: [manifold-3d]
   - package-ecosystem: github-actions
     directory: /
     schedule:

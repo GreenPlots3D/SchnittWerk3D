@@ -11,6 +11,7 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - GitHub Actions pinned to full commit SHAs, gitleaks download verified by checksum, checkout without stored credentials
 - Dependabot opens weekly update pull requests for npm packages and GitHub Actions
 - Release assets include a `.sha256` file next to the installer
+- three.js updated from 0.170 to 0.187
 - Electron fuse `EnableNodeCliInspectArguments` switched off: the installed app ignores `--inspect` and similar switches, so no debugger can be attached to its main process from the command line. Release and smoke-test builds verify that every fuse in the built app matches the configuration (`tools/check-fuses.cjs`)
 
 ## [0.1.0-beta.1] - 2026-12-20
