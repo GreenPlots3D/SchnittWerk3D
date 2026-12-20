@@ -1,0 +1,50 @@
+# Builds the Windows installer for a version tag (v1.2.3 or v1.2.3-beta.1) and creates a DRAFT release with the
+# installer, its SHA-256 checksum and the notes from .github/release-notes/<tag>.md. The draft is published by hand.
+name: Release draft
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tag must match package.json
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package.json version $v" }
+      - run: npm ci
+      - name: Privacy and secrets scan
+        shell: bash
+        env:
+          PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
+        run: bash tools/privacy-scan.sh
+      - name: Build installer
+        run: npm run dist
+      - name: Create draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $exe = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
+          $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          $notes = Get-Content ".github/release-notes/$tag.md" -Raw
+          $notes += "`n---`n`n**SHA-256** ``$($exe.Name)``:`n``````n$sha`n``````n"
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          $ghArgs = @($tag, $exe.FullName, '--draft', '--verify-tag', '--title', "Schnittwerk 3D $($tag.TrimStart('v'))", '--notes-file', 'notes.md')
+          if ($tag -match '-') { $ghArgs += '--prerelease' }
+          gh release create @args

@@ -6,7 +6,7 @@
 
 <!-- SCREENSHOT: ein Bild beim Schneiden + eine Explosionsansicht mit Verbindern -->
 
-> **Stand:** frühe Entwicklung. Die Oberfläche gibt es auf Deutsch und Englisch.
+> **Stand:** öffentliche Beta. Die Oberfläche gibt es auf Deutsch und Englisch.
 
 ## Warum Schnittwerk?
 
@@ -56,7 +56,11 @@ Die meisten Schneidwerkzeuge zerteilen Modelle mit geraden Ebenen. Schnittwerk s
 
 ## Download
 
-Ein Windows-Installationsprogramm folgt bald unter [Releases](../../releases). Bis dahin selbst bauen (siehe unten).
+Das Windows-Installationsprogramm (`Schnittwerk-3D-Setup-….exe`) gibt es unter [Releases](../../releases). Versionen mit dem Zusatz *Pre-release* sind Betas: Sie funktionieren, es kann aber noch haken.
+
+**Windows SmartScreen:** Das Installationsprogramm ist noch nicht signiert. Windows zeigt deshalb beim ersten Start eventuell „Der Computer wurde durch Windows geschützt“. Auf **Weitere Informationen** und dann **Trotzdem ausführen** klicken. Zu jeder Version steht die SHA-256-Prüfsumme dabei; vergleichen lässt sie sich in PowerShell mit `Get-FileHash .\Schnittwerk-3D-Setup-*.exe`. Eine Signatur ist geplant.
+
+Die App arbeitet offline: Sie baut keine Netzwerkverbindungen auf und sammelt keine Daten.
 
 ## Selbst bauen
 

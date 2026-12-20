@@ -6,7 +6,7 @@
 
 <!-- SCREENSHOT: one image of a model being cut + one exploded view with connectors -->
 
-> **Status:** early development. The interface is available in English and German.
+> **Status:** public beta. The interface is available in English and German.
 
 ## Why Schnittwerk?
 
@@ -56,7 +56,11 @@ Most cutting tools split models with straight planes. Schnittwerk cuts along the
 
 ## Download
 
-A Windows installer will be available under [Releases](../../releases) soon. Until then, build it yourself (see below).
+Download the Windows installer (`Schnittwerk-3D-Setup-….exe`) from [Releases](../../releases). Versions marked *Pre-release* are betas: they work, but expect rough edges.
+
+**Windows SmartScreen:** the installer is not code-signed yet, so Windows may show "Windows protected your PC" on the first start. Click **More info** and then **Run anyway**. Each release lists the SHA-256 checksum of the installer; you can compare it in PowerShell with `Get-FileHash .\Schnittwerk-3D-Setup-*.exe`. Code signing is planned.
+
+The app works offline: it makes no network connections and collects no data.
 
 ## Build from source
 
