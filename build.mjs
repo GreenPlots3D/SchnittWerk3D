@@ -18,7 +18,7 @@ const res = await esbuild.build({
   format: 'esm',
   minify: !process.env.NOMIN,
   platform: 'browser',
-  external: ['module', 'fs', 'path', 'url'],
+  external: ['module', 'node:module', 'fs', 'path', 'url'],
   write: false,
   logLevel: 'warning',
 });
@@ -32,7 +32,7 @@ const wres = await esbuild.build({
   format: 'iife',
   minify: !process.env.NOMIN,
   platform: 'browser',
-  external: ['module', 'fs', 'path', 'url'],
+  external: ['module', 'node:module', 'fs', 'path', 'url'],
   define: { 'import.meta.url': '"https://invalid.local/"' },
   write: false,
   logLevel: 'warning',
