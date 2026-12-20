@@ -31,6 +31,25 @@ jobs:
           $setup = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
           Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Schnittwerk 3D.exe' | Select-Object -First 1 | ForEach-Object { "APP_EXE=$($_.FullName)" >> $env:GITHUB_ENV }
+      - name: Fuses of the installed app as configured
+        shell: bash
+        run: node tools/check-fuses.cjs "$APP_EXE"
+      - name: Installed app starts with the release fuses
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath $env:APP_EXE -PassThru
+          $log = "$env:APPDATA\Schnittwerk 3D\start.log"
+          $ok = $false
+          for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep 2; $ok = (Test-Path $log) -and (Select-String -Path $log -Pattern 'page loaded' -Quiet) }
+          Get-Content $log -ErrorAction SilentlyContinue
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Process 'Schnittwerk 3D' -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { throw 'App did not load its page within 120 s' }
+      - name: Allow the test driver to attach
+        # Playwright drives Electron through the Node inspector (--inspect), which the release fuses switch off.
+        # Only this installed test copy is changed; the uploaded setup keeps the release fuses.
+        shell: bash
+        run: npx electron-fuses write --app "$APP_EXE" EnableNodeCliInspectArguments=on
       - name: Screen size for the scaling pictures
         shell: pwsh
         continue-on-error: true
