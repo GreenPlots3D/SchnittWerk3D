@@ -2,6 +2,16 @@
 
 All notable changes to Schnittwerk 3D are documented in this file.
 
+## [Unreleased]
+
+### Security
+- Release workflow split into three jobs with the least rights each: checks, build (read-only) and publish (the only job with write access, runs no project code). A release draft is only built when every check passes
+- Checks on every pull request and push to main: privacy and secrets scan, dependency audit, regression tests on a generated model and the user interface smoke test
+- Dependency audit covers the libraries bundled into the app (they are devDependencies, so a production-only audit would skip them): any known vulnerability in a shipped package blocks, in build tooling from severity high; registry signatures are verified, pull requests are checked for newly added vulnerable dependencies
+- GitHub Actions pinned to full commit SHAs, gitleaks download verified by checksum, checkout without stored credentials
+- Dependabot opens weekly update pull requests for npm packages and GitHub Actions
+- Release assets include a `.sha256` file next to the installer
+
 ## [0.1.0-beta.1] - 2026-12-20
 
 First public development snapshot.
