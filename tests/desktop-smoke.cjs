@@ -10,7 +10,7 @@ const LIMIT_MB = 3000;
 const exe = process.env.APP_EXE;
 const result = { exe, samples: [], errors: [] };
 const save = () => fs.writeFileSync('smoke-result.json', JSON.stringify(result, null, 2));
-const byType = (app) => app.evaluate(({ app: a }) => { const o = {}; for (const m of a.getAppMetrics()) { const k = m.type; o[k] = o[k] || { mb: 0, cpu: 0 }; o[k].mb += Math.round(m.memory.workingSetSize / 1024); o[k].cpu += Math.round(m.cpu.percentCPUUsage); } return o; });
+const byType = (app) => app.evaluate(async ({ app: a }) => { a.getAppMetrics(); await new Promise((r) => setTimeout(r, 3000)); const o = {}; for (const m of a.getAppMetrics()) { const k = m.type; o[k] = o[k] || { mb: 0, cpu: 0 }; o[k].mb += Math.round(m.memory.workingSetSize / 1024); o[k].cpu += Math.round(m.cpu.percentCPUUsage); } return o; });
 const memMB = (app) => app.evaluate(({ app: a }) => Math.round(a.getAppMetrics().reduce((s, m) => s + m.memory.workingSetSize, 0) / 1024));
 
 // Sharpness of a start-card button: share of text pixels drawn with (nearly) full contrast. Blurred text has more

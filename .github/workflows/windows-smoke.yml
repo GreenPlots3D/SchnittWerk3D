@@ -40,7 +40,9 @@ jobs:
       - name: Collect start log
         if: always()
         shell: pwsh
-        run: Copy-Item "$env:APPDATA\Schnittwerk 3D\start.log" -Destination . -ErrorAction SilentlyContinue
+        run: |
+          Copy-Item "$env:APPDATA\Schnittwerk 3D\start.log" -Destination . -ErrorAction SilentlyContinue
+          Get-Content start.log -ErrorAction SilentlyContinue
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v6
