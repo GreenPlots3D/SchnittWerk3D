@@ -46,7 +46,7 @@ jobs:
           $exe = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
           $sha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
           $notes = Get-Content ".github/release-notes/$tag.md" -Raw
-          $notes += "`n---`n`n**SHA-256** ``$($exe.Name)``:`n``````n$sha`n``````n"
+          $notes += "`n---`n`n**SHA-256** ($($exe.Name)): ``$sha```n"
           Set-Content -Path notes.md -Value $notes -Encoding utf8
           $ghArgs = @($tag, $exe.FullName, '--draft', '--target', '${{ github.sha }}', '--title', "Schnittwerk 3D $($tag.TrimStart('v'))", '--notes-file', 'notes.md')
           if ($tag -match '-') { $ghArgs += '--prerelease' }
