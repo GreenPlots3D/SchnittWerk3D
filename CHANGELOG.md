@@ -4,6 +4,8 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-21
+
 ### Security
 - Release workflow split into three jobs with the least rights each: checks, build (read-only) and publish (the only job with write access, runs no project code). A release draft is only built when every check passes
 - Checks on every pull request and push to main: privacy and secrets scan, dependency audit, regression tests on a generated model and the user interface smoke test
