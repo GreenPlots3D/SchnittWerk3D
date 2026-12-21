@@ -6,7 +6,7 @@ Schnittwerk 3D is in public beta. Security fixes are made only for the latest re
 
 | Version | Supported |
 | ------- | --------- |
-| Latest beta (currently 0.1.0-beta.1) | Yes |
+| Latest beta (currently 0.1.0-beta.2) | Yes |
 | Older versions | No |
 
 ## Reporting a vulnerability
