@@ -10,11 +10,11 @@ import { rebuildMeshes } from './view.js';
 import { fastIntersect, ray } from './pointer.js';
 import { cur, renderPartList } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
+import { screenDot } from './lasso.js';
 import { tl } from '../i18n.js';
 
 const SUG_COLORS = [0xff5a36, 0x9b5de5, 0x00a6a6, 0xf2a900, 0x3a86ff];
 export const sug = { seq: 0, tuneSeq: 0, list: [], sel: 0, hit: null, M: null, partIdx: -1, base: null, pinsKey: '', pins: [], meshes: null };
-const markerMat = new THREE.MeshBasicMaterial({ color: 0xff5a36, depthTest: false });
 
 export function clearSuggestions() {
   sug.list.forEach((c) => C.freeSuggestion(c));
@@ -154,8 +154,7 @@ export function renderSuggestionPreview() {
   const off = part.mesh.position;
   // Marked point
   if (sug.hit) {
-    const s = C.bbox(part.m).size; const r = Math.max(0.8, Math.hypot(...s) / 160);
-    const mk = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), markerMat);
+    const mk = screenDot([0, 0, 0], 0xff5a36, 10);
     mk.position.set(...sug.hit).add(off); mk.renderOrder = 11;
     previewGroup.add(mk);
   }

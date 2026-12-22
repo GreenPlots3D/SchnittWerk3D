@@ -10,7 +10,7 @@ import { pushEdit } from './history.js';
 import { previewGroup, scene } from './scene.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { lineLoop } from './suggest.js';
-import { drawLasso, strokeLines } from './lasso.js';
+import { drawLasso, screenDot, strokeLines } from './lasso.js';
 import { brush } from './brush.js';
 import { updateHint } from './modes.js';
 import { tl } from '../i18n.js';
@@ -349,7 +349,7 @@ export function renderRegionPreview() {
   const T = part.topo, off = part.mesh.position;
   const s = C.bbox(part.m).size; const rMark = Math.max(0.4, Math.hypot(...s) / 320);
   for (const sd of reg.tool === 'auto' ? reg.seeds : []) {
-    const mk = new THREE.Mesh(new THREE.SphereGeometry(rMark, 16, 12), new THREE.MeshBasicMaterial({ color: sd.label ? 0x22c55e : 0xef4444, depthTest: false }));
+    const mk = screenDot([0, 0, 0], sd.label ? 0x22c55e : 0xef4444, 9);
     mk.position.set(...sd.p).add(off); mk.renderOrder = 12; previewGroup.add(mk);
   }
   if (lassoLike(reg.tool)) drawLasso(part, T, off, rMark);
