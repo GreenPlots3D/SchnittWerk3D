@@ -2,7 +2,7 @@
 
 **Schnittwerk is a free, open-source desktop app (GPL-3.0) for cutting 3D models along freely chosen contours.** Extract fine details as separate inserts, join parts with pins, dowels, dovetails, magnets or ball joints, and split large models to fit your printer. STL, 3MF, STEP.
 
-🇩🇪 [Deutsche Fassung](README.de.md)
+🇩🇪 [Deutsche Fassung](README.de.md) · ⌨️ [Keys and tricks](SHORTCUTS.md)
 
 <!-- SCREENSHOT: one image of a model being cut + one exploded view with connectors -->
 
