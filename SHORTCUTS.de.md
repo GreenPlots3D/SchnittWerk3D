@@ -59,7 +59,7 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 
 ## 4. Tricks je Werkzeug
 
-### Zauberstab (W)
+### Zauberstab (Taste W)
 
 - Klick wählt das Bauteil bis zur nächsten Kehle und ersetzt die bisherige Auswahl.
 - <kbd>Umschalt</kbd> + Klick (oder <kbd>Strg</kbd> + Klick) fügt hinzu.
@@ -68,58 +68,58 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 - <kbd>Esc</kbd> löscht die Auswahl, <kbd>Strg</kbd> + <kbd>Z</kbd> holt sie zurück.
 - **Trick:** erst grob mit dem Zauberstab, dann mit dem Pinsel nacharbeiten.
 
-### Pinsel (B)
+### Pinsel (Taste B)
 
 - Linke Maustaste malt, <kbd>Alt</kbd> + Ziehen radiert.
 - <kbd>[</kbd> und <kbd>]</kbd> ändern die Pinselgröße, ebenso <kbd>Strg</kbd> + Mausrad.
 - Ansicht drehen: rechte Maustaste oder <kbd>Leertaste</kbd> + Ziehen.
 - Der Kreis zeigt die Größe und wird beim Radieren rot.
 
-### Magnet-Lasso (L)
+### Magnet-Lasso (Taste L)
 
 - Jeder Klick setzt einen Punkt. Zwischen den Punkten rastet die Linie in den Kehlen des Modells ein.
 - Schließen: ersten (orangen) Punkt anklicken oder <kbd>Enter</kbd>.
 - Punkt ziehen verschiebt ihn. Klick auf die Linie fügt einen Punkt ein. <kbd>Alt</kbd> + Klick oder Rechtsklick löscht ihn. <kbd>Rücktaste</kbd> nimmt den letzten Punkt zurück.
 - Das Ergebnis wird zur Auswahl hinzugefügt (oder abgezogen) und lässt sich mit Zauberstab und Pinsel weiter bearbeiten.
 
-### Pfad (D)
+### Pfad (Taste D)
 
 - Eigene Schnittlinie wie im Zeichenprogramm: gerade Linien zwischen den Punkten, kein Einrasten an Kehlen.
 - Zwischendurch das Modell drehen, um rundherum Punkte zu setzen. Schließen mit dem ersten Punkt oder <kbd>Enter</kbd>.
 - Punkte ziehen, auf die Linie klicken fügt einen ein, <kbd>Alt</kbd> + Klick löscht, <kbd>Rücktaste</kbd> nimmt den letzten Punkt zurück.
 - **Trick:** an glatten Stellen ohne Kehle, etwa einem Hals, ist der Pfad besser als das Lasso.
 
-### Punkte (P)
+### Punkte (Taste P)
 
 - Klick setzt einen grünen Punkt für „soll ab“. Rechtsklick, <kbd>Umschalt</kbd> + Klick oder <kbd>Alt</kbd> + Klick setzt einen roten Punkt für „bleibt“.
 - Ein Klick auf einen vorhandenen Punkt löscht ihn. Das Programm sucht die beste Linie dazwischen.
 
-### Engstelle, Ebene und Kontur (N · E · K)
+### Engstelle, Ebene und Kontur
 
-- **Engstelle:** auf Hals, Arm oder Fuß klicken. Das Programm findet die schmalste Stelle und schlägt Schnitte vor.
-- **Ebene:** gerader Schnitt entlang X, Y oder Z, frei verschiebbar und neigbar.
-- **Kontur:** Punkte in der Zeichenfläche setzen und ziehen, Rechtsklick löscht einen Punkt. Ein Klick auf den ersten Punkt schließt die Kontur. Eine offene Linie wird an beiden Enden verlängert. Das Raster (mm) hilft beim genauen Zeichnen.
+- **Engstelle** <kbd>N</kbd>: auf Hals, Arm oder Fuß klicken. Das Programm findet die schmalste Stelle und schlägt Schnitte vor.
+- **Ebene** <kbd>E</kbd>: gerader Schnitt entlang X, Y oder Z, frei verschiebbar und neigbar.
+- **Kontur** <kbd>K</kbd>: Punkte in der Zeichenfläche setzen und ziehen, Rechtsklick löscht einen Punkt. Ein Klick auf den ersten Punkt schließt die Kontur. Eine offene Linie wird an beiden Enden verlängert. Das Raster (mm) hilft beim genauen Zeichnen.
 
-### Verbinder (V)
+### Verbinder (Taste V)
 
 - Nach dem Schnitt setzt du Magnete, Dübel und Zapfen auf der echten Schnittfläche. Ziehen verschiebt, Klick auf die grüne Fläche setzt einen neuen.
 - <kbd>Alt</kbd> + Klick auf einen Verbinder entfernt ihn. Bei gewähltem Verbinder: <kbd>Entf</kbd> löscht, <kbd>Esc</kbd> hebt die Auswahl auf, <kbd>Enter</kbd> übernimmt.
 - **Trick:** zuerst den Passungs-Test drucken und die passende Toleranz je Material eintragen.
 
-### Teile und Explosion (H)
+### Teile und Explosion (Taste H)
 
 - Klick wählt ein Teil, <kbd>Umschalt</kbd> + Klick nimmt weitere dazu oder wieder weg, <kbd>Strg</kbd> + <kbd>A</kbd> wählt alle.
 - Gewählte Teile ziehen verschiebt sie auf der Platte, <kbd>Entf</kbd> entfernt sie.
 - Umbenennen: Doppelklick auf den Namen in der Teileliste, <kbd>Enter</kbd> bestätigt, <kbd>Esc</kbd> bricht ab.
 - <kbd>Strg</kbd> + Ziehen verschiebt ein Teil von Hand, in jedem Werkzeug außer Teile und Verbinder. <kbd>Strg</kbd> + Doppelklick bringt es an den Platz zurück, ebenso der Pfeil in der Teileliste und „Alle zurück“.
 
-### Einfärben (F)
+### Einfärben (Taste F)
 
 - Fläche mit dem eigenen Zauberstab, Pinsel oder Lasso auswählen, links ein Filament antippen, einfärben. Die Farben kommen mit ins 3MF.
 - <kbd>T</kbd> schaltet den Eimer ein: ein Klick färbt das ganze Teil. <kbd>Alt</kbd> + Klick oder Rechtsklick nimmt die Farbe wieder weg.
 - **Trick:** kleine Details besser als Einsatz separat drucken. Das spart viele Farbwechsel.
 
-### Druckplatte (R)
+### Druckplatte (Taste R)
 
 - Teil drehen, eine Fläche nach unten legen oder die Unterseite abflachen.
 - „Alle Teile optimal hinlegen“ legt jedes Teil in die beste Druckposition. <kbd>Strg</kbd> + <kbd>Z</kbd> macht das in einem Schritt rückgängig.
