@@ -1368,9 +1368,18 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   await page.evaluate(() => { window.__noExplodeAnim = false; });
   const apart = await api(() => window.__schnittwerk.meshPos);
   expect(apart.some((q) => q.some((v) => Math.abs(v) > 1)), 'nichts auseinander');
-  const t0 = Date.now(); await page.click('#explodeToggle');
-  await page.waitForTimeout(90);
-  const mid = await api(() => window.__schnittwerk.meshPos), norm = (a) => a.reduce((s, q) => s + Math.hypot(...q), 0);
+  // The glide is timed with performance.now; a held clock makes the half-way state independent of the frame rate
+  // (a slow machine without a GPU can take longer than the whole glide for one frame)
+  await page.evaluate(() => { window.__realNow = performance.now.bind(performance); window.__clock = window.__realNow(); performance.now = () => window.__clock; });
+  await page.click('#explodeToggle');
+  const mid = await api(async () => {
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+    await frame(); window.__clock += 140; await frame(); await frame();
+    const pos = window.__schnittwerk.meshPos;
+    performance.now = window.__realNow;
+    return pos;
+  });
+  const norm = (a) => a.reduce((s, q) => s + Math.hypot(...q), 0);
   expect(norm(mid) > 0.5 && norm(mid) < norm(apart) - 0.5, `kein Zwischenstand der Bewegung (${norm(apart).toFixed(1)} -> ${norm(mid).toFixed(1)})`);
   await page.waitForTimeout(700);
   const end = await api(() => window.__schnittwerk.meshPos);
