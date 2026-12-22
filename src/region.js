@@ -1660,6 +1660,18 @@ export const withoutFlush = (c) => ({ ...c, flush: null, flushTris: null, flushL
 // lies on the +w side.
 const rotX = (p, a) => [p[0], p[1] * Math.cos(a) - p[2] * Math.sin(a), p[1] * Math.sin(a) + p[2] * Math.cos(a)];
 const rotY = (p, a) => [p[0] * Math.cos(a) + p[2] * Math.sin(a), p[1], -p[0] * Math.sin(a) + p[2] * Math.cos(a)];
+// Outer rim of a self-intersecting polygon (the largest filled piece), or null
+function outerRim(p2) {
+  const cs = W.CrossSection.ofPolygons([p2], 'NonZero');
+  let best = null, bestA = 0;
+  for (const piece of cs.decompose()) { const a = piece.area(); if (a > bestA) { if (best) best.delete(); best = piece; bestA = a; } else piece.delete(); }
+  cs.delete();
+  if (!best) return null;
+  let ring = null, ringA = 0;
+  for (const r of best.toPolygons()) { let a = 0; for (let i = 0; i < r.length; i++) { const q = r[i], t = r[(i + 1) % r.length]; a += q[0] * t[1] - t[0] * q[1]; } if (Math.abs(a) > ringA) { ringA = Math.abs(a); ring = r; } }
+  best.delete();
+  return ring && ring.length >= 3 && isSimple(ring) ? ring.map((q) => [q[0], q[1]]) : null;
+}
 function planeSurface(P, intoA, o = {}) {
   const depth = Math.max(0, Math.min(60, o.depth || 0)), deg = Math.PI / 180;
   // positive tilt moves the end of the stub (which points along -w) towards -y (forward) and +x (sideways)
@@ -1669,8 +1681,11 @@ function planeSurface(P, intoA, o = {}) {
   w = norm(w);
   const n = P.length, c = mul(P.reduce((s, p) => add(s, p), [0, 0, 0]), 1 / n);
   const fr = frameOf(w);
-  const p2 = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
-  if (!isSimple(p2)) return null;
+  let p2 = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
+  // A line that climbs steeply (round the base of a beak) can fold over itself seen along the stub direction, by
+  // a sliver where it runs along a steep flank. The stub only needs the outline the line covers: its outer rim.
+  if (!isSimple(p2)) p2 = outerRim(p2);
+  if (!p2) return null;
   let D = 0; for (const q of p2) D = Math.max(D, Math.hypot(q[0], q[1]));
   const hs = P.map((p) => dot(sub(p, c), fr.w)), z0 = Math.min(...hs) - depth;
   const hl = hs.map((h) => h - z0);
@@ -2010,6 +2025,7 @@ function attachSupport(T0, plan, opts = {}) {
   for (const cap of plan.caps) {
     const P = cap.loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]);
     const S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
+    cap.noStub = !S && opts.face === 'plane';
     if (!S) continue;
     // An almost flat line with no depth needs no stub (it would only be a ragged recess a fraction of a millimetre
     // deep): the cut face follows the line there
@@ -2208,6 +2224,8 @@ function regionCapsFlush(ctx, idxs) {
   const PV = (v) => v < plan.extra.base ? [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]] : plan.extra.list[v - plan.extra.base];
   for (const i of idxs) {
     const cap = plan.caps[i];
+    // a stub was asked for but its outline could not be formed: say so instead of leaving it out silently
+    if (!cap.flush && cap.noStub && capOpts[i] && capOpts[i].type === 'flat' && capOpts[i].stub !== false) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) });
     if (!cap.flush || (capOpts[i] && capOpts[i].type === 'insert')) continue;
     const capPts = []; for (const t of cap.tris) for (const v of t) capPts.push(PV(v));
     const S = cap.flush, tol = capOpts[i] && capOpts[i].tol > 0 ? capOpts[i].tol : 0;
