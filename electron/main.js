@@ -50,7 +50,7 @@ function setMenu(lang) {
   const t = MENU_TEXT[uiLang];
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t.file, submenu: [{ role: 'quit', label: t.quit }] },
-    { label: t.view, submenu: [{ role: 'reload', label: t.reload }, { type: 'separator' }, { role: 'resetZoom', label: t.reset }, { role: 'zoomIn', label: t.zoomIn }, { role: 'zoomOut', label: t.zoomOut }, { type: 'separator' }, { role: 'togglefullscreen', label: t.full }] },
+    { label: t.view, submenu: [{ role: 'reload', label: t.reload }, { type: 'separator' }, { role: 'resetZoom', label: t.reset }, { role: 'zoomIn', label: t.zoomIn }, { role: 'zoomOut', label: t.zoomOut }, { type: 'separator' }, { role: 'togglefullscreen', label: t.full, accelerator: 'F11' }] },
   ]));
 }
 
@@ -123,10 +123,21 @@ function createWindow(lang) {
       : `Schnittwerk 3D reloaded itself several times in a row and was stopped.\n\nA log is at:\n${logFile}`);
     app.exit(1);
   });
-  // Developer tools are not in the menu; Ctrl+Shift+I still opens them, e.g. to read an error message
+  // Developer tools are not in the menu; Ctrl+Shift+I still opens them, e.g. to read an error message.
+  // Full screen hides the title bar and the menu: F11 switches it on and off, Esc leaves it (and does nothing else
+  // then, so a selection is not cleared by accident).
   wc.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.control && input.shift && !input.alt && input.code === 'KeyI') { e.preventDefault(); wc.toggleDevTools(); }
+    if (input.type !== 'keyDown') return;
+    if (input.control && input.shift && !input.alt && input.code === 'KeyI') { e.preventDefault(); wc.toggleDevTools(); return; }
+    const plain = !input.control && !input.shift && !input.alt && !input.meta;
+    if (plain && input.code === 'F11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); return; }
+    if (plain && input.code === 'Escape' && win.isFullScreen()) { e.preventDefault(); win.setFullScreen(false); }
   });
+  // The page shows "leave full screen" and "close" in its own header while the window is in full screen
+  const tellFull = () => { if (!wc.isDestroyed()) wc.send('full-screen', win.isFullScreen()); };
+  win.on('enter-full-screen', tellFull);
+  win.on('leave-full-screen', tellFull);
+  wc.on('did-finish-load', tellFull);
   wc.on('did-finish-load', () => log('page loaded, zoom', wc.getZoomFactor()));
   wc.on('did-fail-load', (e, code, desc, url) => log('page failed', code, desc, url));
   wc.on('render-process-gone', (e, d) => log('renderer gone', d.reason, d.exitCode));
@@ -169,6 +180,9 @@ app.whenReady().then(() => {
   setMenu(lang || (/^de\b/i.test(app.getLocale()) ? 'de' : 'en'));
   // Only the app page itself may change the menu language, and only to a known language
   ipcMain.on('set-language', (e, l) => { if (e.senderFrame && isAppUrl(e.senderFrame.url) && (l === 'de' || l === 'en')) setMenu(l); });
+  const fromApp = (e) => e.senderFrame && isAppUrl(e.senderFrame.url);
+  ipcMain.on('leave-full-screen', (e) => { const w = BrowserWindow.fromWebContents(e.sender); if (fromApp(e) && w) w.setFullScreen(false); });
+  ipcMain.on('close-window', (e) => { const w = BrowserWindow.fromWebContents(e.sender); if (fromApp(e) && w) w.close(); });
   // No camera, microphone, location, notifications, USB, serial port etc.: the app needs none of them
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((wc, permission, done) => done(false));

@@ -11,6 +11,8 @@ import { geomFromArrays, geomFromManifold, hiArrays, meshArrays } from './mesh.j
 import { addPaintOverlay } from './paint.js';
 import { handMark } from './hand-tool.js';
 import { xfAdjust, xfm } from './transform.js';
+import { pullArrowsSync } from './pull-arrow.js';
+import { pickRoot } from '../explode-tree.js';
 import { cur, partYaw, yawBox } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { getWorker } from './workers.js';
@@ -48,28 +50,60 @@ export function rebuildMeshes() {
 // Exploded view: distance in mm, selectable direction.
 // cut - each part moves away from its neighbour perpendicular to its cut face (the largest part stays put, parts
 // further out move further, so chains like head-neck-torso stay separated)
+// axis - like cut, but every cut face pulls along the nearest main axis (a hat goes up, an eye or a beak goes
+// forward, a tail goes back), so pieces leave in a direction that is easy to read
 // center - away from the model centre
 // up - stacked, upward only
 // flat - horizontally away from the centre only
 // In addition each part can be moved by hand (Ctrl + drag, Ctrl + double-click resets).
 export let explodeCache = { key: '', dirs: null };
+// Nearest main axis (signed) when the direction clearly points along one; oblique directions stay as they are
+// Direction a part comes off a cut face. With a stub or insert exactly along its axis (also when it is tilted),
+// otherwise like a mould; in axis mode a free face snaps to the nearest main axis.
+function pullOf(cap, mode, partner) {
+  const d0 = J.capPullDir(cap), plug = J.capPlugDir(cap, d0);
+  if (plug) return plug;
+  // the other side of the same seam sees the same stub from its socket
+  const p = partner && J.capPlugDir(partner); if (p) return p.map((x) => -x);
+  return mode === 'axis' ? snapToAxis(d0) : d0;
+}
+// The cap of the same seam seen from the other part (nearest by centre)
+function partnerCap(i, s) {
+  let best = null, bd = Infinity;
+  for (const t of seamsOf(s.b)) { if (t.b !== i) continue; const d = Math.hypot(t.cap.center[0] - s.cap.center[0], t.cap.center[1] - s.cap.center[1], t.cap.center[2] - s.cap.center[2]); if (d < bd) { bd = d; best = t.cap; } }
+  return best;
+}
+function snapToAxis(d) {
+  let k = 0; for (let j = 1; j < 3; j++) if (Math.abs(d[j]) > Math.abs(d[k])) k = j;
+  if (Math.abs(d[k]) < 0.55) return d;
+  const r = [0, 0, 0]; r[k] = Math.sign(d[k]); return r;
+}
+// "Together" view: everything at its assembled place for a quick comparison; any change of the explosion ends it
+export let explodeTogether = false;
+export function setExplodeTogether(v) {
+  explodeTogether = !!v;
+  const b = $('explodeToggle'); if (b) { b.textContent = tl(explodeTogether ? 'Auseinander' : 'Zusammen'); b.setAttribute('aria-pressed', explodeTogether ? 'true' : 'false'); }
+}
 function explodeDirs(mode) {
   const key = mode + '|' + state.parts.map((p) => p.m.numTri() + ':' + (p.center || []).join(',')).join(';');
   if (explodeCache.key === key) return explodeCache.dirs;
   const n = state.parts.length, c = state.modelCenter;
   const dirs = state.parts.map(() => [0, 0, 0]);
-  if (mode === 'cut' && n > 1 && seamsMissing().length && getWorker()) {
+  const cutLike = mode === 'cut' || mode === 'axis';
+  if (cutLike && n > 1 && seamsMissing().length && getWorker()) {
     // Seams still missing: search in the worker, show collapsed meanwhile, then redistribute
     const pr = ensureSeams(); if (pr) pr.then(() => { explodeCache.key = null; applyExplode(); updatePlanePreview(); });
     return dirs;
   }
-  if (mode === 'cut' && n > 1) {
+  if (cutLike && n > 1) {
     // Each cut face should open by exactly one unit: (d_j - d_i)*n = 1 for every seam i->j. Least squares (CG on
     // the normal equations); the largest part stays put.
     const E = [];
-    state.parts.forEach((A, i) => { for (const s of seamsOf(i)) if (s.b > i) E.push({ i, j: s.b, n: J.capPullDir(s.cap) }); });
+    state.parts.forEach((A, i) => { for (const s of seamsOf(i)) if (s.b > i) E.push({ i, j: s.b, n: pullOf(s.cap, mode, partnerCap(i, s)) }); });
     const vol = state.parts.map((p) => p.m.volume());
-    const root = vol.indexOf(Math.max(...vol));
+    // The part that stays put: the lowest of the large ones (a base or the feet), so that a new cut never makes the
+    // whole figure shift because another part became the largest
+    const root = pickRoot(state.parts.map((p, i) => { const b = C.bbox(p.m); return { min: b.min, max: b.max, vol: vol[i] }; }));
     const lam = 1e-3, N3 = 3 * n;
     const mul = (x) => { const y = new Float64Array(N3); for (let k = 0; k < N3; k++) y[k] = lam * x[k];
       for (const e of E) { let t = 0; for (let k = 0; k < 3; k++) t += (x[3 * e.j + k] - x[3 * e.i + k]) * e.n[k]; for (let k = 0; k < 3; k++) { y[3 * e.j + k] += t * e.n[k]; y[3 * e.i + k] -= t * e.n[k]; } }
@@ -111,7 +145,7 @@ function explodeDirs(mode) {
         const order = state.parts.map((_, i) => i).sort((a, b) => vol[b] - vol[a]);
         for (const i of order) {
           const s = seamsOf(i).find((x) => vol[x.b] > vol[i]); if (!s) continue;
-          const nn = J.capPullDir(s.cap).map((x) => -x); // the cap belongs to i and points towards the bigger part
+          const nn = pullOf(s.cap, mode).map((x) => -x); // the cap belongs to i and points towards the bigger part
           const rel = dirs[i].map((x, k) => x - dirs[s.b][k]), L = Math.hypot(...rel) || 2 * Math.hypot(...vs[i]) / R || 0.5;
           const along = rel[0] * nn[0] + rel[1] * nn[1] + rel[2] * nn[2];
           if (along >= PULL * L) continue;
@@ -232,18 +266,27 @@ export function applyExplode() {
   ex.disabled = false;
   const lay = mode === 'plate' && state.parts.length ? currentPlateLayout() : null;
   drawPlates(lay);
-  const dirs = !lay && gap > 0 && state.parts.length > 1 ? explodeDirs(mode) : null;
+  const anyPull = state.parts.some((p) => p.pull);
+  // The directions are needed at distance 0 too, so that the selected part keeps its handle (cached per layout)
+  const dirs = !lay && !explodeTogether && state.parts.length > 1 ? explodeDirs(mode) : null;
+  const moved = state.parts.some((p) => p.userOff || (lay && p.plateOff));
+  const tg = $('explodeToggle'); if (tg) tg.disabled = !!lay || !(gap > 0 || anyPull || explodeTogether || moved);
   state.parts.forEach((p, i) => {
     if (!p.center || !p.mesh) return;
     p.mesh.visible = !p.hidden && !(chop.part === p && chop.sel >= 0);
     const yaw = lay && lay.yaws ? lay.yaws[i] || 0 : 0;
     for (const o of [p.mesh, p.pick]) if (o) o.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
     if (lay) { p.mesh.position.set(...platePos(lay, i)); if (p.pick) p.pick.position.copy(p.mesh.position); return; }
-    const d = dirs ? dirs[i] : [0, 0, 0], u = p.userOff || [0, 0, 0];
-    p.mesh.position.set(d[0] * gap + u[0], d[1] * gap + u[1], d[2] * gap + u[2]);
+    const d = dirs ? dirs[i] : [0, 0, 0], u = explodeTogether ? [0, 0, 0] : p.userOff || [0, 0, 0];
+    // Own pull (set after a cut, dragged at the arrow): extra distance along the part's own direction
+    // A negative pull pushes the part back towards its seat, but never past it
+    const dl = Math.hypot(...d), pl = p.pull && dl > 1e-9 ? Math.max(-gap, p.pull / dl) : 0;
+    p._pullDir = dl > 1e-9 ? d.map((x) => x / dl) : null; p._pullUnit = dl;
+    p.mesh.position.set(d[0] * (gap + pl) + u[0], d[1] * (gap + pl) + u[1], d[2] * (gap + pl) + u[2]);
     if (p.pick) p.pick.position.copy(p.mesh.position);
   });
   syncPlaceButtons();
+  pullArrowsSync();
   xfAdjust();
 }
 // "Back to place" buttons: visible only while parts are moved by hand in the current view
@@ -251,10 +294,11 @@ export function syncPlaceButtons() {
   const k = $('explodeMode').value === 'plate' ? 'plateOff' : 'userOff';
   const moved = state.parts.map((p) => !!p[k]);
   const n = moved.filter(Boolean).length;
-  const all = $('placesReset'); if (all) { all.hidden = n === 0; all.textContent = ''; all.insertAdjacentHTML('beforeend', '<svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg>'); all.append(' ' + (n === 1 ? tl('Teil zurück') : tl('Alle zurück'))); }
+  const all = $('placesReset'); if (all) { all.disabled = n === 0; all.textContent = ''; all.insertAdjacentHTML('beforeend', '<svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg>'); all.append(' ' + (n === 1 ? tl('Teil zurück') : tl('Alle zurück'))); }
   for (const b of document.querySelectorAll('#parts .resetpart')) b.hidden = !moved[Number(b.dataset.i)];
 }
-export function explodeMax() { return state.modelDiag ? Math.max(20, Math.round(state.modelDiag * 0.4)) : 100; }
+// Reach of the slider for all parts together; single parts go further at their arrow
+export function explodeMax() { return state.modelDiag ? Math.max(10, Math.round(state.modelDiag * 0.2)) : 50; }
 
 export function frameCamera() {
   const all = new THREE.Box3();
@@ -309,13 +353,15 @@ export function setupView() {
   world.add(plateGroup);
   $('explode').oninput = () => {
     if ($('explodeMode').value === 'plate') { plateGap = Number($('explode').value); try { localStorage.setItem('schnittwerk.plateGap', String(plateGap)); } catch { /* storage unavailable */ } }
-    applyExplode(); updatePlanePreview();
+    setExplodeTogether(false); applyExplode(); updatePlanePreview();
   };
+  $('explodeToggle').onclick = () => { setExplodeTogether(!explodeTogether); applyExplode(); updatePlanePreview(); };
   $('explodeMode').onchange = () => {
+    setExplodeTogether(false);
     // Parts move a lot between plate view and the other views, so re-frame the camera
     if ($('explodeMode').value === 'plate') { applyExplode(); updatePlanePreview(); frameCamera(); plateStatus(); return; }
     applyExplode();
-    if (Number($('explode').value) < 1) $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
+    if (Number($('explode').value) < 1 && !state.parts.some((p) => p.pull > 0)) $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
     applyExplode(); updatePlanePreview(); frameCamera();
   };
 }

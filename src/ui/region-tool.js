@@ -11,8 +11,9 @@ import { rebuildMeshes } from './view.js';
 import { cur, renderPartList } from './parts.js';
 import { clearPreview, updatePlanePreview } from './cut-plane.js';
 import { lassoClick, lassoReset } from './lasso.js';
-import { capOpts, capPrevCache, capPrevKey, prepInsideGrid, renderRegionPanel, topoNormals } from './region-preview.js';
+import { capOpts, capPrevCache, capPrevKey, pathPreviewNote, prepInsideGrid, renderRegionPanel, topoNormals } from './region-preview.js';
 import { setTool } from './modes.js';
+import { recutChanged, rc } from './recut.js';
 import { tl, tln } from '../i18n.js';
 
 // Automatic part suggestions, see runAutoParts
@@ -21,7 +22,7 @@ export const asug = { partIdx: -1, T: null, owner: null, parts: [], mesh: null, 
 export let keepRegion = false;
 export const reg = { manual: [], tool: 'wand', seeds: [], ops: [], sel: null, lab: null, plan: null, partIdx: -1, capTypes: [], capStub: [], addMode: 1 };
 export function clearRegion() {
-  reg.seeds = []; reg.ops = []; reg.sel = null; reg.lab = null; reg.plan = null; reg.partIdx = -1; reg.capTypes = []; reg.capStub = []; reg.pending = false;
+  reg.seeds = []; reg.ops = []; reg.sel = null; reg.lab = null; reg.plan = null; reg.partIdx = -1; reg.wandPath = null; reg.capTypes = []; reg.capStub = []; reg.pending = false;
   if (typeof lassoReset === 'function' && reg.lasso) lassoReset();
   reg.manual = [];
   renderRegionPanel();
@@ -112,6 +113,7 @@ export function regionClick(idx, hit, e) {
     if (op === 'sub' && reg.partIdx !== idx) return;
     pushEdit(op === 'sub' ? tl('Zauberstab abziehen') : op === 'add' ? tl('Zauberstab hinzufügen') : tl('Zauberstab'));
     regionTarget(idx);
+    reg.wandPath = null;
     if (op === 'new') reg.ops = [];
     let face = hit.faceIndex, tol = Number($('wandTol').value), alt = -1, guardWait = false;
     // Click on a coloured part suggestion: select exactly this suggestion (magic wand at its start face,
@@ -273,11 +275,11 @@ export function renderAutoPanel() {
 // Types of new separation lines: the chosen default on the main seams; small side lines (a strand of hair touching
 // the cut) stay flat, an insert or connector there is almost never wanted
 const capSize = (c) => { const P = (c.pf || c).poly2 || []; let r = 0; for (const q of P) r = Math.max(r, Math.hypot(q[0], q[1])); return r; };
-function initCapTypes(caps) {
+export function initCapTypes(caps, prev = reg.capTypes) {
   const mx = Math.max(0, ...caps.map(capSize)), def = defaultCapType();
   // earlier choices are kept only while the lines stay the same in number (a new selection starts afresh)
-  const keep = reg.capTypes.length === caps.length;
-  return caps.map((c, i) => (keep && reg.capTypes[i]) || (def !== 'flat' && capSize(c) < 0.4 * mx ? 'flat' : def));
+  const keep = prev.length === caps.length;
+  return caps.map((c, i) => (keep && prev[i]) || (def !== 'flat' && capSize(c) < 0.4 * mx ? 'flat' : def));
 }
 // Cut kind of the selection tools: "line" (face follows the separation line), "plane" (straight face, optional
 // stub) or "insert" (piece with a fixed depth, pocket in the rest). Stored in the hidden #cutFace select, so
@@ -288,9 +290,14 @@ const CUT_KIND_HINTS = {
   insert: tl('Das ausgewählte Teil wird als Stück mit fester Tiefe herausgelöst, der Rest bekommt eine passende Tasche. Für Augen, Abzeichen oder Steine in anderer Farbe. Die Passung kommt vom Material.'),
 };
 // Stub fine settings only matter with a stub; the summary flags values that differ from the defaults
-const STUB_DEFAULTS = { cutAngle: '0', cutSize: '100', cutTiltF: '0', cutTiltS: '0', cutShape: 'line' };
+const STUB_DEFAULTS = { cutAngle: '0', cutSize: '100', cutTiltF: '0', cutTiltS: '0', cutShape: 'line', cutShiftS: '0', cutShiftV: '0', cutRectW: '0', cutRectH: '0', cutRectRot: '0' };
 function syncStubFine() {
   $('cutStubFine').hidden = !(Number($('cutDepth').value) > 0);
+  // round and rectangle stubs are sized in mm (fields and handles): the percentage would be a second size
+  const sized = $('cutShape').value === 'rect' || $('cutShape').value === 'round';
+  // a percentage from an older project stays visible (and in effect on the automatic size) until mm are set
+  if (sized && Number($('cutRectW').value) > 0 && Number($('cutRectH').value) > 0) $('cutSize').value = '100';
+  $('cutRectRow').hidden = !sized; $('cutSize').closest('label').hidden = sized && Number($('cutSize').value) === 100;
   const changed = Object.entries(STUB_DEFAULTS).some(([id, v]) => id === 'cutShape' ? $(id).value !== v : Number($(id).value) !== Number(v));
   $('cutStubFineSum').textContent = changed ? tl('Feinheiten (angepasst)') : tl('Feinheiten');
 }
@@ -307,6 +314,8 @@ export function syncCutKind() {
 function setCutKind(k) {
   const was = $('cutFace').value;
   if (k === was) return;
+  // An editable cut takes the new kind directly (no selection step of its own)
+  if (rc.active) { $('cutFace').value = k; syncCutKind(); recutChanged(); return; }
   pushEdit(tl('Schnittart'));
   $('cutFace').value = k; syncCutKind();
   reg.capTypes = []; reg.capStub = [];
@@ -314,9 +323,13 @@ function setCutKind(k) {
   if ((k === 'plane' || was === 'plane') && (reg.ops.length || reg.seeds.length)) recomputeRegion();
   else if (reg.plan) { reg.capTypes = initCapTypes(reg.plan.caps); renderRegionPanel(); updatePlanePreview(); }
 }
-export function lineOpts() {
+// Face settings of the cut kind "plane" (straight face with optional stub)
+export function faceOpts() {
   const num = (id, lo, hi) => Math.min(hi, Math.max(lo, Number($(id).value) || 0));
-  const face = $('cutFace').value === 'plane' ? { face: 'plane', depth: num('cutDepth', 0, 60), angle: num('cutAngle', 0, 30), tiltF: num('cutTiltF', -60, 60), tiltS: num('cutTiltS', -60, 60), size: num('cutSize', 10, 100), shape: $('cutShape').value } : {};
+  return $('cutFace').value === 'plane' ? { face: 'plane', depth: num('cutDepth', 0, 60), angle: num('cutAngle', 0, 30), tiltF: num('cutTiltF', -60, 60), tiltS: num('cutTiltS', -60, 60), size: num('cutSize', 10, 100), shape: $('cutShape').value, shiftS: num('cutShiftS', -100, 100), shiftV: num('cutShiftV', -100, 100), rectW: num('cutRectW', 0, 200), rectH: num('cutRectH', 0, 200), rectRot: num('cutRectRot', -180, 180) } : {};
+}
+export function lineOpts() {
+  const face = faceOpts();
   // Lines of the path tool are cut exactly along their straight strokes: no smoothing there and no shift onto a
   // support surface
   const paths = reg.ops.filter((o) => o.kind === 'lasso' && Array.isArray(o.straight)).map((o) => ({ pts: o.pts, nrm: o.straight }));
@@ -396,7 +409,7 @@ function brushBand(T) {
   const rs = reg.ops.filter((o) => o.kind === 'brush' && o.r).map((o) => o.r);
   return Math.max(T.refLen * 2.5, rs.length ? Math.max(...rs) * 0.5 : 0);
 }
-async function regionPlanBg(part, T, sel, sub, popt) {
+export async function regionPlanBg(part, T, sel, sub, popt) {
   if (getRegionWorker()) {
     try {
       for (let tries = 0; tries < 2; tries++) {
@@ -413,9 +426,32 @@ async function regionPlanBg(part, T, sel, sub, popt) {
   }
   return R.regionPipeline(T, sel, sub, popt);
 }
+// Identity of the magic wand part of the selection (what lies below brush strokes painted afterwards)
+export function wandOpsKey(T) { return (T ? T.uid || 0 : 0) + '|' + JSON.stringify(reg.ops.filter((o) => o.kind === 'wand' || o.kind === 'part').map((o) => [o.kind, o.op, o.face, opTol(o), opFol(o), o.faces ? o.faces.length : 0])); }
 let regionSeq = 0;
 export const OPEN_R = 1.5; // remove spikes narrower than about 3 edge lengths of the working mesh
+// Only the stub settings changed: the worker keeps the last plan and works out just the stub again (about a
+// second instead of the whole selection); anything else falls back to the full computation
+let restubbing = false;
+async function restubRegion() {
+  const part = state.parts[reg.partIdx], T = part && part.topo;
+  if (reg.tool === 'auto' || !reg.plan || (reg.pending && !restubbing) || !T || regionWorkerKey !== T.uid || !getRegionWorker()) return recomputeRegion();
+  // pending: cutting waits until the new stub is there
+  const seq = ++regionSeq, capOpt = capOpts(); reg.pending = true; restubbing = true;
+  status(tl('Stummel wird berechnet …'), 'busy');
+  let r = null;
+  try { r = await regionWorkerCall({ job: 'restub', key: T.uid, line: lineOpts(), capOpt }); } catch (e) { r = null; }
+  if (seq !== regionSeq || state.parts[reg.partIdx] !== part) return;
+  reg.pending = false; restubbing = false;
+  if (!reg.plan) return;
+  if (!r || !r.caps || r.caps.length !== reg.plan.caps.length) { recomputeRegion(); return; }
+  reg.plan.caps = r.caps;
+  if (r.previews) r.caps.forEach((c, i) => { const pv = r.previews[i]; if (pv) capPrevCache.set(capPrevKey(T, capOpt, c), pv); });
+  renderRegionPanel(); updatePlanePreview();
+  status(tl('Stummel angepasst.'), 'ok');
+}
 export function recomputeRegion() {
+  restubbing = false;
   const part = state.parts[reg.partIdx];
   if (!part) return;
   prepInsideGrid(part);
@@ -445,10 +481,13 @@ export function recomputeRegion() {
       // pieces.
       if (popt.snap && !onlyPaint && popt.overrides.length && !window.__paintSnapOld) popt.snapSel = applyOps(T, true);
       const sub = subtractedMask(T); const tB = performance.now();
+      const baseKey = wandOpsKey(T), wandOnly = reg.ops.every((o) => o.kind === 'wand' || o.kind === 'part');
       const plan = await regionPlanBg(part, T, reg.sel, sub, popt);
       if (seq !== regionSeq || state.parts[reg.partIdx] !== part) return;
       const tC = performance.now();
       reg.pending = false; reg.plan = plan;
+      // Keep the snapped magic wand part: brush strokes painted on top are shown exactly over it
+      if (plan.wandLab || (wandOnly && plan.lab)) reg.wandBase = { key: baseKey, lab: plan.wandLab || Uint8Array.from(plan.lab) };
       if (plan.previews) plan.caps.forEach((c, i) => { const pv = plan.previews[i]; if (pv) capPrevCache.set(capPrevKey(T, popt.capOpt, c), pv); });
       reg.lab = reg.plan.lab; const tP = performance.now();
       reg.capTypes = initCapTypes(reg.plan.caps);
@@ -462,7 +501,8 @@ export function recomputeRegion() {
         // Make the "Do not go beyond detected parts" checkbox informative: did the cross-check intervene, or was
         // it not ready yet?
         const lo = reg.ops[reg.ops.length - 1], g = lo && lo.kind === 'wand' ? (lo.redirected ? ' ' + tl('Gegenprobe hat eingegriffen: auf das erkannte Bauteil begrenzt.') : lo.guardWait ? ' ' + tl('Gegenprobe noch nicht aktiv, die Bauteile werden noch erkannt.') : '') : '';
-        status(tln(n, 'Ausgewählt, 1 Trennlinie ({ms} ms).', 'Ausgewählt, {n} Trennlinien ({ms} ms).', { ms }) + g + ' ' + tl('Passt die Auswahl, links die Schnittfläche wählen und schneiden.'), 'ok');
+        const pn = pathPreviewNote();
+        status(tln(n, 'Ausgewählt, 1 Trennlinie ({ms} ms).', 'Ausgewählt, {n} Trennlinien ({ms} ms).', { ms }) + g + ' ' + (pn || tl('Passt die Auswahl, links die Schnittfläche wählen und schneiden.')), pn ? 'warn' : 'ok');
       }
     });
   }
@@ -502,10 +542,14 @@ export function setupRegionTool() {
   document.querySelectorAll('[data-cutkind]').forEach((b) => (b.onclick = () => setCutKind(b.dataset.cutkind)));
   $('cutFace').onchange = () => syncCutKind();
   syncCutKind();
-  for (const id of ['cutDepth', 'cutAngle', 'cutTiltF', 'cutTiltS', 'cutSize', 'cutShape']) {
-    $(id).onchange = () => { syncStubFine(); if ($('cutFace').value === 'plane' && (reg.ops.length || reg.seeds.length)) recomputeRegion(); };
+  const stubChanged = () => { syncStubFine(); if (rc.active) recutChanged(); else if ($('cutFace').value === 'plane' && (reg.ops.length || reg.seeds.length)) restubRegion(); };
+  for (const id of ['cutDepth', 'cutAngle', 'cutTiltF', 'cutTiltS', 'cutSize', 'cutShape', 'cutShiftS', 'cutShiftV', 'cutRectW', 'cutRectH', 'cutRectRot']) {
+    $(id).onchange = stubChanged;
     $(id).addEventListener('input', syncStubFine);
   }
+  // back to the automatic place: the middle of the material that can hold the stub
+  $('cutCenter').onclick = () => { if (Number($('cutShiftS').value) === 0 && Number($('cutShiftV').value) === 0) return; $('cutShiftS').value = '0'; $('cutShiftV').value = '0'; stubChanged(); };
+  $('cutStubFine').addEventListener('toggle', () => updatePlanePreview());
   $('follow').onchange = () => { if (reg.seeds.length || reg.ops.length) recomputeRegion(); };
   $('wandTol').oninput = () => { const v = Number($('wandTol').value); $('wandTolVal').textContent = v === 0 ? tl('Auto') : (v > 0 ? tl('größer +{v}', { v }) : tl('kleiner −{v}', { v: -v })); };
   // What is selected always stays as it is. The slider applies only to the next clicks, e.g. to add a neighbouring

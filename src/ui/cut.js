@@ -1,24 +1,30 @@
 // Running cuts: sends plane, contour, region and suggestion cuts to the worker and replaces the parts with the result
+import * as C from '../core.js';
 import { $, fmt, PART_COLORS, reportError, state, status } from './context.js';
 import { applyOps, clearRegion, lineOpts, OPEN_R, reg } from './region-tool.js';
 import { capTypeAt, setPlacing } from './connectors.js';
 import { gcParts, snapCut, trimHistory } from './history.js';
 import { breathe, hiArrays, maxTriSetting, meshArrays, partsFromWorker, realFromArrays, volArea } from './mesh.js';
-import { applyExplode, buildPartMesh, rebuildMeshes } from './view.js';
+import { applyExplode, buildPartMesh, explodeTogether, rebuildMeshes, setExplodeTogether } from './view.js';
 import { newName } from './parts.js';
 import { planeNormal, planeOffset, updatePlanePreview } from './cut-plane.js';
 import { clearSuggestions, sug } from './suggest.js';
 import { capOpts, insOpts, stubOn } from './region-preview.js';
+import { contourDepth } from './contour.js';
 import { refreshAll } from './modes.js';
 import { getWorker, workerCall } from './workers.js';
 import { tl, tln } from '../i18n.js';
+import { recutBegin, recutEnd } from './recut.js';
 
 // Common flow for all cuts. job: data for the worker, local(m, isLo): cut on the working mesh (without an
-// original: the real result; with an original: working mesh only, without connectors)
+// original: the real result; with an original: working mesh only, without connectors). Re-cutting an editable cut
+// passes the original as part, the number of pieces it replaces at idx as replace and the pieces as look (they hand
+// down name, colour and position).
 export async function runCut(args) {
   const { idx, job, msgBusy, after } = args;
   if (state.working) return;
-  const p = state.parts[idx]; if (!p) return;
+  const p = args.part || state.parts[idx]; if (!p || !state.parts[idx]) return;
+  if (!args.recut) recutEnd();
   const conn = args.conn || null; // only the automatic split drills connectors while cutting
   const t0 = performance.now();
   state.working = true; document.body.classList.add('is-busy', 'working');
@@ -51,8 +57,11 @@ export async function runCut(args) {
     const hasConn = !!(p.conn || (conn && (info.pins || info.pinsTotal)) || ((job.kind === 'auto' || job.kind === 'chop') && conn) || dowel || dowelList.length);
     // The largest piece keeps the colour of the part that was cut, the others get new colours
     const vols = parts.map((x) => Math.abs(x.m.volume())), keep = vols.indexOf(Math.max(...vols));
-    const np = parts.map((x, i) => ({ ...x, name: newName(), color: i === keep ? p.color : PART_COLORS[state.nextColor++ % PART_COLORS.length], mesh: null, conn: hasConn, rotQ: p.rotQ || null }));
-    state.parts.splice(idx, 1, ...np);
+    const look = args.look || [];
+    const np = parts.map((x, i) => (look[i]
+      ? { ...x, name: look[i].name, color: look[i].color, mesh: null, conn: hasConn, rotQ: look[i].rotQ || null, userOff: look[i].userOff ? look[i].userOff.slice() : null, plateOff: look[i].plateOff ? look[i].plateOff.slice() : null, ...(look[i].pull !== undefined ? { pull: look[i].pull } : {}) }
+      : { ...x, name: newName(), color: i === keep && !look.length ? p.color : PART_COLORS[state.nextColor++ % PART_COLORS.length], mesh: null, conn: hasConn, rotQ: p.rotQ || null }));
+    state.parts.splice(idx, args.replace || 1, ...np);
     if (dowel) state.dowels.push({ m: dowel, count: info.dowelCount || info.pins, r: conn.radius, label: `Ø${fmt(conn.radius * 2)} × ${fmt(conn.length, 0)} mm` });
     for (const z of dowelList) state.dowels.push(z);
     const tA = performance.now();
@@ -60,7 +69,14 @@ export async function runCut(args) {
     for (const x of np) { buildPartMesh(x); await breathe(); } // build meshes one by one, the window stays responsive
     rebuildMeshes(); await new Promise((res) => setTimeout(res, 0)); refreshAll();
     if (window.__cutTimes) { window.__cutTimes.parts = Math.round(tA - t0 - window.__cutTimes.worker); window.__cutTimes.meshes = Math.round(performance.now() - tA); }
-    if (!args.noExplode && $('explodeMode').value !== 'plate' && Number($('explode').value) < 1) { const mx = Number($('explode').max); $('explode').value = Math.max(3, Math.round(mx * 0.15)); applyExplode(); updatePlanePreview(); }
+    if (!args.noExplode && $('explodeMode').value !== 'plate' && np.length > 1) {
+      // Only the new parts move, a short way matching their size, so the cut is visible without sending anything out of view
+      // What was shown assembled ("Together") stays assembled: old own pulls and the slider must not come back
+      if (explodeTogether) { for (const q of state.parts) { q.pull = 0; q.userOff = null; } $('explode').value = 0; }
+      setExplodeTogether(false);
+      np.forEach((x, i) => { if (i !== keep) { const b = C.bbox(x.m); x.pull = Math.min((state.modelDiag || 100) * 0.25, Math.max(8, 0.6 * Math.max(...b.size))); } });
+      applyExplode(); updatePlanePreview();
+    }
     const secs = (performance.now() - t0) / 1000;
     const s = secs < 10 ? fmt(secs, 1) : Math.round(secs);
     let msg = p.hi ? tl('Geschnitten in {s} s (Original in voller Auflösung).', { s }) : tl('Geschnitten in {s} s.', { s });
@@ -89,9 +105,15 @@ export async function runCut(args) {
   finally { state.working = false; document.body.classList.remove('is-busy', 'working'); gcParts(); }
 }
 
+// A rectangle stub as the preview shows it, in world coordinates, so the cut places it exactly there
+function stubAtOf(S) {
+  if (!S || !S.place || !S.rect) return null;
+  const P = S.place, at = (a, b) => [a * S.u[0] + b * S.v[0], a * S.u[1] + b * S.v[1], a * S.u[2] + b * S.v[2]], c = at(P.c[0], P.c[1]);
+  return { p: [S.origin[0] + c[0], S.origin[1] + c[1], S.origin[2] + c[2]], ax: at(P.ax[0], P.ax[1]), w: P.w, h: P.h, sl: !!S.shiftLimited, rl: !!S.rectLimited, oval: !!S.rect.oval };
+}
 // Selection for the original (cutting and colouring): working mesh, selection and the brush and lasso strokes
 export function regionJobBase(p, T) {
-  return { lo: meshArrays(p.m), lab: Uint8Array.from(reg.lab), refH: T.refH || 0, band: T.refLen * 2.5, follow: Number($('follow').value) / 100, onlyLasso: reg.ops.length > 0 && reg.ops.every((o) => o.kind === 'lasso' || o.kind === 'brush'), refine: $('snapEdge').checked, openR: T.refLen * OPEN_R, brushExact: true, lassos: reg.ops.filter((o) => o.kind === 'lasso').map((o) => ({ faces: o.faces, pts: o.pts, line: o.line, op: o.op, tube: T.refLen * 3, free: !!o.free, straight: o.straight || false })), brushes: reg.ops.filter((o) => o.kind === 'brush').map((o) => ({ faces: o.faces, op: o.op, stamps: o.stamps, r: o.r })),
+  return { lo: meshArrays(p.m), lab: Uint8Array.from(reg.lab), refH: T.refH || 0, band: T.refLen * 2.5, follow: Number($('follow').value) / 100, onlyLasso: reg.ops.length > 0 && reg.ops.every((o) => o.kind === 'lasso' || o.kind === 'brush'), refine: $('snapEdge').checked, openR: T.refLen * OPEN_R, brushExact: true, lassos: reg.ops.filter((o) => o.kind === 'lasso').map((o) => ({ faces: o.faces, pts: o.pts, line: o.line, op: o.op, tube: T.refLen * 3, free: !!o.free, straight: o.straight || false, grp: o.grp >= 0 ? o.grp : -1 })), brushes: reg.ops.filter((o) => o.kind === 'brush').map((o) => ({ faces: o.faces, op: o.op, stamps: o.stamps, r: o.r })),
     // magic wand part of a mixed selection, so the brush edge can be painted again on the original
     wandLab: reg.ops.some((o) => o.kind === 'brush') && reg.ops.some((o) => o.kind === 'wand' || o.kind === 'part') ? (reg.plan && reg.plan.wandLab && reg.plan.wandLab.length === T.nT ? Uint8Array.from(reg.plan.wandLab) : applyOps(T, true)) : null };
 }
@@ -110,13 +132,17 @@ export function setupCut() {
     const types = reg.plan.caps.map((c, i) => capTypeAt(i));
     const opts = types.map((t, i) => (t === 'insert' ? { type: 'insert', ...insOpts(), conn: null } : { type: 'flat', ...capOpts(), stub: stubOn(reg.plan.caps[i], i), conn: null }));
     const plan = reg.plan, T = p.topo;
+    // Without an original, exactly the displayed separation line is cut in the worker
+    const line0 = lineOpts(), stubAt = plan.caps.map((c) => stubAtOf(c.flush)).filter(Boolean);
+    const job = { kind: 'region', ...regionJobBase(p, T), caps: plan.caps.map((c, i) => ({ center: c.center, opt: opts[i] })), line: stubAt.length ? { ...line0, stubAt } : line0,
+      // (path tool: the worker splits the triangles along the strokes and plans the cut itself)
+      plan: p.hi || reg.ops.some((o) => o.kind === 'lasso' && Array.isArray(o.straight)) ? null : { loops: plan.loops, caps: plan.caps, extra: plan.extra, lab: plan.lab, untangled: plan.untangled, pos: plan.T && plan.T !== T ? plan.T.pos : null } };
+    // What an edit of this cut needs afterwards (the selection itself is cleared after the cut)
+    const keep = { orig: p, job, plan, line0, capTypes: reg.capTypes.slice(), capStub: reg.capStub.slice() };
     runCut({
       idx, msgBusy: p.hi ? tl('Schneide das Original in voller Auflösung. Das dauert bei Millionen Dreiecken etwa 20 Sekunden, das Fenster bleibt bedienbar …') : tl('Schneide entlang der Trennlinie …'),
-      // Without an original, exactly the displayed separation line is cut in the worker
-      job: { kind: 'region', ...regionJobBase(p, T), caps: plan.caps.map((c, i) => ({ center: c.center, opt: opts[i] })), line: lineOpts(),
-        // (path tool: the worker splits the triangles along the strokes and plans the cut itself)
-        plan: p.hi || reg.ops.some((o) => o.kind === 'lasso' && Array.isArray(o.straight)) ? null : { loops: plan.loops, caps: plan.caps, extra: plan.extra, lab: plan.lab, untangled: plan.untangled, pos: plan.T && plan.T !== T ? plan.T.pos : null } },
-      after: (np) => { state.selected = idx; setPlacing(false, false); clearRegion(); },
+      job,
+      after: (np) => { state.selected = idx; setPlacing(false, false); clearRegion(); recutBegin({ ...keep, parts: np }); },
       conn: null, connHint: true,
     });
   };
@@ -138,7 +164,7 @@ export function setupCut() {
     const kind = state.mode === 'plane' ? 'plane' : 'contour';
     runCut({
       idx: state.selected, msgBusy: tl('Schneide …'),
-      job: { kind, normal: n, offset: off, view, pts, closed, gap },
+      job: { kind, normal: n, offset: off, view, pts, closed, gap, depth: kind === 'contour' ? contourDepth() : null },
       after: () => { state.pts = []; state.planePins = null; setPlacing(false, false); },
       conn: null, connHint: true,
     });

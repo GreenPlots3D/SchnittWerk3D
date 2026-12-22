@@ -7,8 +7,11 @@ import { previewGroup } from './scene.js';
 import { renderTextPreview } from './modeling.js';
 import { cur } from './parts.js';
 import { contourToolPreviewAsync } from './contour.js';
+import { clearDepthHandles } from './contour-depth.js';
 import { renderSuggestionPreview } from './suggest.js';
 import { activeOverlay, renderRegionPreview } from './region-preview.js';
+import { recutGhost, setStubGhost } from './stub-ghost.js';
+import { clearStubHandles } from './stub-handles.js';
 
 export function planeNormal() {
   const axis = document.querySelector('input[name=axis]:checked').value;
@@ -36,6 +39,9 @@ export function clearPreview() {
   if (activeOverlay) activeOverlay.mesh.visible = false;
   previewGroup.traverse((o) => { if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   previewGroup.clear();
+  setStubGhost(false);
+  clearStubHandles();
+  clearDepthHandles();
 }
 // Positions of connectors placed by hand before a plane cut (older projects); new cuts place none
 export let planePinCache = { key: '', pins: [] };
@@ -44,7 +50,7 @@ export function updatePlanePreview() {
   if (!state.parts.length) return;
   const p = cur();
   if (state.mode === 'pick') { renderSuggestionPreview(); return; }
-  if (state.mode === 'region') { renderRegionPreview(); return; }
+  if (state.mode === 'region') { renderRegionPreview(); recutGhost(); return; }
   if (state.mode === 'joint') { renderJointPreview(); return; }
   if (state.mode === 'text') { renderTextPreview(); return; }
   if (state.mode === 'xform' && !(state.flat && state.flat.part === p)) return;

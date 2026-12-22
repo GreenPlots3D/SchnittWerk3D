@@ -14,6 +14,10 @@ tests/modelle.json
 tests/vergleichsstand.json
 tests/ergebnisse/
 tests/LIESMICH.md
+# Local test cases with real models (never in the repository)
+tests/real-modelle.json
+tests/real-cases.mjs
+tests/real/
 
 # Never in the repository: secrets, logs, local editor and system files
 .env

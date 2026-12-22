@@ -14,7 +14,8 @@ fs.mkdirSync(out, { recursive: true });
 const res = await esbuild.build({
   entryPoints: ['src/app.js'],
   bundle: true,
-  define: { __SCHNITTWERK_VERSION__: JSON.stringify(pkg.version) },
+  // The internal build number (package.json: internalVersion) is shown in the header of the web test build only
+  define: { __SCHNITTWERK_VERSION__: JSON.stringify(pkg.version), __SCHNITTWERK_BUILD__: JSON.stringify(web ? String(pkg.internalVersion || '') : '') },
   format: 'esm',
   minify: !process.env.NOMIN,
   platform: 'browser',

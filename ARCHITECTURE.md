@@ -68,7 +68,8 @@ Rules that keep this working:
 | `history.js` | Undo/redo snapshots and cleanup of unused geometry |
 | `cut.js` | `runCut()`: common flow for all cut types (worker job, replace parts, undo entry) |
 | `cut-plane.js` | Plane cut and its live preview |
-| `contour.js` | Contour cut on the 2D canvas |
+| `contour.js` | Contour cut on the 2D canvas (zoom, pan, shaded model, depth limit fields) |
+| `contour-depth.js` | Handles in the 3D view for the depth limit of a closed contour |
 | `suggest.js` | Cut suggestions after a click on the model |
 | `region-tool.js` | Magic wand, background part detection, automatic part suggestions, selection operations |
 | `lasso.js`, `brush.js` | Lasso and brush for region selection |
