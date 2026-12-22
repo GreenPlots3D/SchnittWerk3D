@@ -52,6 +52,13 @@ export function footSync() {
 
 // Wire up event handlers and initial state; called once from app.js
 export function setupLayout() {
+  // Desktop app in full screen: no title bar and no menu, so the header offers leaving full screen and closing
+  const desk = window.schnittwerkDesktop;
+  if (desk && desk.onFullScreen) {
+    desk.onFullScreen((on) => document.body.classList.toggle('fullscreen', on));
+    $('leaveFull').addEventListener('click', () => desk.leaveFullScreen());
+    $('quitApp').addEventListener('click', () => desk.closeWindow());
+  }
   // Right panel: resizable by dragging its left edge and collapsible; both settings are stored locally.
   (() => {
     const app = document.querySelector('.app'), grip = $('rightGrip'), tg = $('rightToggle');

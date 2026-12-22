@@ -24,6 +24,8 @@ export function setModel(m, name, hi = null) { setModelParts([{ m, hi }], name);
 export function setModelParts(list, name) {
   clearSuggestions(); clearRegion();
   partNo = list.length; seamNo = 0; handSel.clear();
+  // a new model: the connector tool must not keep the part numbers of the previous one
+  joint.a = -1; joint.b = -1; joint.cap = null; joint.pins = []; joint.sel = -1;
   state.parts = list.map((x, i) => ({ m: toMeshPart(x.m), hi: hiToArrays(x.hi), name: tl('Teil {n}', { n: i + 1 }), color: PART_COLORS[i % PART_COLORS.length], mesh: null, fromImport: true, paint: x.paint || null }));
   state.nextColor = list.length; state.dowels = []; state.selected = 0; state.history = []; state.redo = []; state.pts = [];
   const bs = state.parts.map((p) => C.bbox(p.m));
