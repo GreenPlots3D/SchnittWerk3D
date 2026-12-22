@@ -1672,6 +1672,14 @@ function outerRim(p2) {
   best.delete();
   return ring && ring.length >= 3 && isSimple(ring) ? ring.map((q) => [q[0], q[1]]) : null;
 }
+// Offset of the stub in its frame (u, v) from the settings: sideways along the world x axis (+ right) and up or
+// down along the world z axis (+ up), or forward and back (world y, + forward) for a stub pointing up or down
+function stubShift(fr, o) {
+  const sx = Math.max(-100, Math.min(100, o.shiftS || 0)), sy = Math.max(-100, Math.min(100, o.shiftV || 0));
+  if (!sx && !sy) return null;
+  const second = Math.abs(fr.w[2]) > 0.7 ? [0, -1, 0] : [0, 0, 1], off = add(mul([1, 0, 0], sx), mul(second, sy));
+  return [dot(off, fr.u), dot(off, fr.v)];
+}
 function planeSurface(P, intoA, o = {}) {
   const depth = Math.max(0, Math.min(60, o.depth || 0)), deg = Math.PI / 180;
   // positive tilt moves the end of the stub (which points along -w) towards -y (forward) and +x (sideways)
@@ -1693,7 +1701,7 @@ function planeSurface(P, intoA, o = {}) {
     margin: -Math.min(0.3, 0.05 * D), smooth: o.shape === 'smooth' ? Math.min(3, Math.max(0.5, 0.08 * D)) : 0,
     angle: Math.max(0, Math.min(30, o.angle || 0)), tilted: !!(o.tiltF || o.tiltS),
     size: Math.max(10, Math.min(100, o.size || 100)) / 100, round: o.shape === 'round',
-    hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true };
+    hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true, shift: stubShift(fr, o) };
 }
 // Thickest spot of an outline: the deepest inward offset that still leaves something, and the middle of what is
 // left there. Returns { c, r } or null.
@@ -1879,7 +1887,6 @@ const NO_ROOM = { empty: true }; // the cap covers no place of the stub outline
 const underCapStep = (S) => Math.max(0.02, Math.min(0.5, stubWall(S) / 2, (S.D || 50) / 80));
 function underCapSolid(S, capPts, base, step, lift = UNDER_CAP_LIFT) {
   const { u, v, w, origin: c } = S;
-  const reach = Math.max(0, S.hMin) + lift;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const poly of base) for (const q of poly) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
   if (!(x1 > x0 && y1 > y0)) return null;
@@ -1902,13 +1909,24 @@ function underCapSolid(S, capPts, base, step, lift = UNDER_CAP_LIFT) {
       if (z > H[k]) H[k] = z;
     }
   }
+  // End of the stub: the cap moved down by the stub length, smoothed, so the end is a calm surface instead of
+  // copying every bump of the cut face; never closer to the cap than half the stub length
+  const nx1 = nx + 1, E = new Float64Array(H.length);
+  {
+    const rad = Math.max(1, Math.round((S.D || 50) / 12 / step)), A = new Float64Array(H.length), Cn = new Float64Array(H.length), A2 = new Float64Array(H.length), C2 = new Float64Array(H.length);
+    for (let k = 0; k < H.length; k++) if (H[k] > -Infinity) { A[k] = H[k]; Cn[k] = 1; }
+    for (let j = 0; j <= ny; j++) { let sa = 0, sc = 0; for (let i = -rad; i <= nx + rad; i++) { const a = i + rad, b = i - rad - 1; if (a <= nx) { sa += A[j * nx1 + a]; sc += Cn[j * nx1 + a]; } if (b >= 0) { sa -= A[j * nx1 + b]; sc -= Cn[j * nx1 + b]; } if (i >= 0 && i <= nx) { A2[j * nx1 + i] = sa; C2[j * nx1 + i] = sc; } } }
+    for (let i = 0; i <= nx; i++) { let sa = 0, sc = 0; for (let j = -rad; j <= ny + rad; j++) { const a = j + rad, b = j - rad - 1; if (a <= ny) { sa += A2[a * nx1 + i]; sc += C2[a * nx1 + i]; } if (b >= 0) { sa -= A2[b * nx1 + i]; sc -= C2[b * nx1 + i]; } if (j >= 0 && j <= ny) { A[j * nx1 + i] = sa; Cn[j * nx1 + i] = sc; } } }
+    const len = Math.max(0, S.hMin);
+    for (let k = 0; k < H.length; k++) E[k] = H[k] > -Infinity ? Math.min(H[k] - 0.5 * len, A[k] / Cn[k] - len) : zb;
+  }
   // grid points the cap does not cover (outside the line) allow nothing
   let any = false;
   for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + lift); any = true; } }
   if (!any) return NO_ROOM;
   const N = (nx + 1) * (ny + 1), pos = new Float32Array(N * 6), tri = [];
   const put = (k, x, y, z) => { const p = add(add(add(c, mul(u, x)), mul(v, y)), mul(w, z)); pos[k * 3] = p[0]; pos[k * 3 + 1] = p[1]; pos[k * 3 + 2] = p[2]; };
-  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, Math.max(zb, H[k] - reach)); }
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, Math.min(H[k] - 0.01, Math.max(zb, E[k]))); }
   const id = (i, j) => j * (nx + 1) + i;
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const a = id(i, j), b = id(i + 1, j), q = id(i + 1, j + 1), d = id(i, j + 1);
@@ -1940,6 +1958,8 @@ function stubPlace(S, solid, capPts) {
   const C = stubSolid(S, 0, null, true), U = C ? U0.intersect(C) : U0; if (C) { C.delete(); U0.delete(); }
   const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
   // empty space inside U (beyond a surface of the model), seen along the stub; slivers along faces are ignored
+  // radius for a calm, printable outline: the smoothing asked for, otherwise half the wall
+  const calm = S.smooth > 0 ? S.smooth : 0.5 * stubWall(S);
   const inside = solid.intersect(U), holes = U.subtract(inside), minVol = 1e-6 * S.D * S.D * S.D, keep = [];
   for (const p of holes.decompose()) { if (p.volume() > minVol) keep.push(p); else p.delete(); }
   holes.delete(); inside.delete(); U.delete();
@@ -1950,16 +1970,26 @@ function stubPlace(S, solid, capPts) {
     const hl = hm.transform(inv); hm.delete();
     // seen along the stub, faces of a hole that run along the stub give zero-width slivers: opened away
     const sh0 = hl.project(); hl.delete();
-    const sh1 = sh0.offset(-0.05, 'Miter', 2), shadow = sh1.offset(0.05, 'Miter', 2); sh0.delete(); sh1.delete();
+    const sh1 = sh0.offset(-0.05, 'Miter', 2), sh2 = sh1.offset(0.05, 'Miter', 2); sh0.delete(); sh1.delete();
+    // closed (notches filled): only adds to what is ruled out, and keeps the stub outline calm
+    const sh3 = sh2.offset(calm, 'Round', 2, 24), shadow = sh3.offset(-calm, 'Round', 2, 24); sh2.delete(); sh3.delete();
     const a2 = area.subtract(shadow); area.delete(); shadow.delete(); area = a2;
   }
   // the hole outlines run along the outline of the line in places: zero-width remains would stop the offset
   { const a2 = area.simplify(0.01); area.delete(); area = a2; }
-  const inner = area.offset(-stubWall(S), 'Round', 2, 24); area.delete();
+  const in0 = area.offset(-stubWall(S), 'Round', 2, 24); area.delete();
+  // opened (spikes and thin tongues removed): stays inside the allowed area
+  const in1 = in0.offset(-calm, 'Round', 2, 24), inner = in1.offset(calm, 'Round', 2, 24); in0.delete(); in1.delete();
   let best = null; for (const p of inner.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
+  S.shiftLimited = false;
+  if (!best || best.area() < 1) { if (best) best.delete(); inner.delete(); return null; }
+  if (S.round || S.size < 1) { const f2 = compactOutline(best, S.round, S.size); best.delete(); if (!f2) { inner.delete(); return null; } best = f2; }
+  // moved by hand: only as far as the allowed area reaches (the stub must not break through a surface)
+  if (S.shift) {
+    const t = best.translate(S.shift), a0 = t.area(), c = t.intersect(inner); t.delete(); best.delete(); best = c;
+    if (best.area() < 0.97 * a0) S.shiftLimited = true;
+  }
   inner.delete();
-  if (!best || best.area() < 1) { if (best) best.delete(); return null; }
-  if (S.round || S.size < 1) { const f2 = compactOutline(best, S.round, S.size); best.delete(); if (!f2) return null; best = f2; }
   return stubMainPiece(best);
 }
 // The whole outline of the line as polygons (bounds for the space below the cap)
@@ -2263,9 +2293,9 @@ function regionCapsFlush(ctx, idxs) {
     const capPts = []; for (const t of cap.tris) for (const v of t) capPts.push(PV(v));
     const S = cap.flush, tol = capOpts[i] && capOpts[i].tol > 0 ? capOpts[i].tol : 0;
     const r = S.sunk ? planeSplit(ctx.A, ctx.B, S, capPts, tol, ctx.body) : flushSplit(ctx.A, ctx.B, S, capPts);
-    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
+    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
     if (S.sunk) ctx.stubs++;
-    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) });
+    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
 }
 // Inserts, pins and connectors of the given lines
