@@ -1113,20 +1113,31 @@ export function brushDistance(brushes, reach) {
 // every segment is entered in the cells of a grid that its padded box touches, so a lookup only checks the
 // segments of one cell. After a call, fn.c holds the closest point on the stroke and fn.dist the distance to it.
 export function strokeField(stamps, r, reach) {
-  const n = stamps.length, e = r + reach, cs = Math.max(e, 1e-6);
+  const e = r + reach, n0 = stamps.length;
+  // cells a third of the reach: a segment is entered in more cells, a lookup finds fewer segments
+  let sl = 0; for (let i = 1; i < n0; i++) sl += Math.hypot(stamps[i][0] - stamps[i - 1][0], stamps[i][1] - stamps[i - 1][1], stamps[i][2] - stamps[i - 1][2]);
+  const cs = Math.max(e / 3, n0 > 1 ? sl / (n0 - 1) : 0, 1e-6);
   const key = (i, j, k) => ((i * 73856093) ^ (j * 19349663) ^ (k * 83492791)) | 0;
   const cells = new Map(), wide = [];
-  for (let i = 0; i < n; i++) {
-    const a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
-    const lo = [0, 1, 2].map((k) => Math.floor((Math.min(a[k], b[k]) - e) / cs)), hi = [0, 1, 2].map((k) => Math.floor((Math.max(a[k], b[k]) + e) / cs));
-    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { wide.push(i); continue; }
-    for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
-      const kk = key(x, y, z); let c = cells.get(kk); if (!c) { c = []; cells.set(kk, c); } c.push(i);
+  // Segments are entered as the stroke grows (a stroke still being painted gets new brush points); the last
+  // segment of the previous state is entered again because it ended in a single point
+  let done = 0;
+  const register = () => {
+    const n = stamps.length;
+    for (let i = Math.max(0, done - 1); i < n; i++) {
+      const a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
+      const lo = [0, 1, 2].map((k) => Math.floor((Math.min(a[k], b[k]) - e) / cs)), hi = [0, 1, 2].map((k) => Math.floor((Math.max(a[k], b[k]) + e) / cs));
+      if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { wide.push(i); continue; }
+      for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+        const kk = key(x, y, z); let c = cells.get(kk); if (!c) { c = []; cells.set(kk, c); } if (c[c.length - 1] !== i) c.push(i);
+      }
     }
-  }
+    done = n;
+  };
+  register();
   const c = [0, 0, 0];
   const seg = (i, x, y, z, best) => {
-    const a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
+    const n = stamps.length, a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], L2 = ux * ux + uy * uy + uz * uz;
     let t = L2 > 0 ? ((x - a[0]) * ux + (y - a[1]) * uy + (z - a[2]) * uz) / L2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
     const px = a[0] + ux * t, py = a[1] + uy * t, pz = a[2] + uz * t, dd = (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2;
@@ -1134,6 +1145,7 @@ export function strokeField(stamps, r, reach) {
     return best;
   };
   const fn = (x, y, z) => {
+    if (stamps.length !== done) register();
     let best = Infinity;
     const list = cells.get(key(Math.floor(x / cs), Math.floor(y / cs), Math.floor(z / cs)));
     if (list) for (let j = 0; j < list.length; j++) best = seg(list[j], x, y, z, best);
@@ -1146,6 +1158,58 @@ export function strokeField(stamps, r, reach) {
   fn.c = c; fn.dist = 0;
   return fn;
 }
+// Exact display of the selection inside one triangle with brush strokes on top: the triangle is divided into a
+// regular grid of small triangles about h in size, a signed value is sampled at the grid points (negative =
+// selected: the base label, then each stroke added or cut away) and every small triangle is clipped where the
+// value crosses zero. Selected parts go into fill (positions and normals, lifted along the normal), the edge into
+// line. Triangles the edge does not come near are taken whole or not at all.
+export function strokePatch(T, f, vn, strokes, baseIn, h, lift, liftLine, fill, line) {
+  const BIG = 1e9;
+  const val = (x, y, z) => {
+    let v = baseIn ? -BIG : BIG;
+    for (const s of strokes) { let d = s.f(x, y, z); if (d === null) continue; v = s.sub ? Math.max(v, -d) : Math.min(v, d); }
+    return v;
+  };
+  const ia = T.tri[f * 3], ib = T.tri[f * 3 + 1], ic = T.tri[f * 3 + 2], P = T.pos;
+  const A = [P[ia * 3], P[ia * 3 + 1], P[ia * 3 + 2]], B = [P[ib * 3], P[ib * 3 + 1], P[ib * 3 + 2]], C = [P[ic * 3], P[ic * 3 + 1], P[ic * 3 + 2]];
+  const NA = [vn[ia * 3], vn[ia * 3 + 1], vn[ia * 3 + 2]], NB = [vn[ib * 3], vn[ib * 3 + 1], vn[ib * 3 + 2]], NC = [vn[ic * 3], vn[ic * 3 + 1], vn[ic * 3 + 2]];
+  const L = Math.sqrt(Math.max(dist2(A, B), dist2(B, C), dist2(C, A)));
+  const push = (out, p, nr, l) => { out.push(p[0] + nr[0] * l, p[1] + nr[1] * l, p[2] + nr[2] * l); };
+  const vc = val((A[0] + B[0] + C[0]) / 3, (A[1] + B[1] + C[1]) / 3, (A[2] + B[2] + C[2]) / 3);
+  if (Math.abs(vc) >= 1.5 * L) {
+    if (vc < 0) for (const [p, nr] of [[A, NA], [B, NB], [C, NC]]) { push(fill.pos, p, nr, lift); fill.nrm.push(...nr); }
+    return;
+  }
+  const n = Math.max(1, Math.min(32, Math.ceil(L / h)));
+  // grid points (i, j) with i + j <= n: A + (B - A) i / n + (C - A) j / n
+  const id = (i, j) => (j * (2 * n + 3 - j)) / 2 + i;
+  const np = ((n + 1) * (n + 2)) / 2, gp = new Float64Array(np * 3), gn = new Float64Array(np * 3), gv = new Float64Array(np);
+  for (let j = 0; j <= n; j++) for (let i = 0; i + j <= n; i++) {
+    const u = i / n, w = j / n, k = id(i, j);
+    for (let q = 0; q < 3; q++) { gp[k * 3 + q] = A[q] + (B[q] - A[q]) * u + (C[q] - A[q]) * w; gn[k * 3 + q] = NA[q] * (1 - u - w) + NB[q] * u + NC[q] * w; }
+    const ln = Math.hypot(gn[k * 3], gn[k * 3 + 1], gn[k * 3 + 2]) || 1; gn[k * 3] /= ln; gn[k * 3 + 1] /= ln; gn[k * 3 + 2] /= ln;
+    gv[k] = val(gp[k * 3], gp[k * 3 + 1], gp[k * 3 + 2]);
+  }
+  const pt = (k) => [gp[k * 3], gp[k * 3 + 1], gp[k * 3 + 2]], nm = (k) => [gn[k * 3], gn[k * 3 + 1], gn[k * 3 + 2]];
+  const cut = (a, b) => { const t = gv[a] / (gv[a] - gv[b]), p = pt(a), q = pt(b), m = nm(a), o = nm(b); return [[p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t], [m[0] + (o[0] - m[0]) * t, m[1] + (o[1] - m[1]) * t, m[2] + (o[2] - m[2]) * t]]; };
+  const tri = (a, b, c) => {
+    const ins = [gv[a] < 0, gv[b] < 0, gv[c] < 0], k = ins[0] + ins[1] + ins[2];
+    if (!k) return;
+    const vs = [a, b, c];
+    if (k === 3) { for (const v of vs) { push(fill.pos, pt(v), nm(v), lift); fill.nrm.push(...nm(v)); } return; }
+    // rotate so that the odd corner comes first
+    let r0 = 0; for (let q = 0; q < 3; q++) if (ins[q] === (k === 1)) r0 = q;
+    const o = vs[r0], p1 = vs[(r0 + 1) % 3], p2 = vs[(r0 + 2) % 3], e1 = cut(o, p1), e2 = cut(o, p2);
+    const poly = k === 1 ? [[pt(o), nm(o)], e1, e2] : [e2, e1, [pt(p1), nm(p1)], [pt(p2), nm(p2)]];
+    for (let q = 1; q + 1 < poly.length; q++) for (const [p, nr] of [poly[0], poly[q], poly[q + 1]]) { push(fill.pos, p, nr, lift); fill.nrm.push(...nr); }
+    push(line, e1[0], e1[1], liftLine); push(line, e2[0], e2[1], liftLine);
+  };
+  for (let j = 0; j < n; j++) for (let i = 0; i + j < n; i++) {
+    tri(id(i, j), id(i + 1, j), id(i, j + 1));
+    if (i + j + 1 < n) tri(id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+  }
+}
+function dist2(a, b) { return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; }
 // Split the triangles of a zone so that the edges of brush strokes become real mesh edges: near an edge the
 // triangles are bisected (longest edge first) down to about h, then every mesh edge the stroke edge crosses is
 // split exactly at the crossing. Only the zone is refined; a triangle outside it that shares a split edge is
@@ -1157,15 +1221,24 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
   const NP = [], NN = [];
   const px = (v) => (v < nV0 ? P0[v * 3] : NP[(v - nV0) * 3]), py = (v) => (v < nV0 ? P0[v * 3 + 1] : NP[(v - nV0) * 3 + 1]), pz = (v) => (v < nV0 ? P0[v * 3 + 2] : NP[(v - nV0) * 3 + 2]);
   const nrm = (v, k) => (v < nV0 ? vn0[v * 3 + k] : NN[(v - nV0) * 3 + k]);
+  const len2 = (a, b) => (px(a) - px(b)) ** 2 + (py(a) - py(b)) ** 2 + (pz(a) - pz(b)) ** 2;
   const lt = [], par = [], inz = [], alive = [], edges = new Map();
   const ek = (a, b) => (a < b ? a * 67108864 + b : b * 67108864 + a);
   const link = (id, a, b) => { const k = ek(a, b); const l = edges.get(k); if (l) l.push(id); else edges.set(k, [id]); };
   const unlink = (id, a, b) => { const k = ek(a, b), l = edges.get(k); if (!l) return; const i = l.indexOf(id); if (i >= 0) l.splice(i, 1); if (!l.length) edges.delete(k); };
   const add = (a, b, c, p, z) => { const id = alive.length; lt.push(a, b, c); par.push(p); inz.push(z); alive.push(1); link(id, a, b); link(id, b, c); link(id, c, a); return id; };
   const kill = (id) => { alive[id] = 0; const a = lt[id * 3], b = lt[id * 3 + 1], c = lt[id * 3 + 2]; unlink(id, a, b); unlink(id, b, c); unlink(id, c, a); };
-  // the zone and every triangle sharing an edge with it
+  // Only triangles a stroke edge passes near are refined; triangles well inside or outside a stroke stay whole.
+  // They and every triangle sharing an edge with them are edited, the rest of the zone is passed on as it is.
+  const near = new Uint8Array(T.nT), zl = [], nl = [];
+  for (let f = 0; f < T.nT; f++) if (zone[f]) zl.push(f);
+  for (const f of zl) {
+    const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2];
+    const L = Math.sqrt(Math.max(len2(a, b), len2(b, c), len2(c, a))), x = T.cen[f * 3], y = T.cen[f * 3 + 1], z = T.cen[f * 3 + 2];
+    for (const s of strokes) { if (s.mask && !s.mask[f]) continue; const d = s.f(x, y, z); if (d !== null && Math.abs(d) < 1.5 * L) { near[f] = 1; nl.push(f); break; } }
+  }
   const mine = new Int32Array(T.nT).fill(-1);
-  for (let f = 0; f < T.nT; f++) if (zone[f]) for (const g of [f, T.nbr[f * 3], T.nbr[f * 3 + 1], T.nbr[f * 3 + 2]]) if (g >= 0 && mine[g] < 0) mine[g] = add(T.tri[g * 3], T.tri[g * 3 + 1], T.tri[g * 3 + 2], g, zone[g] ? 1 : 0);
+  for (const f of nl) for (const g of [f, T.nbr[f * 3], T.nbr[f * 3 + 1], T.nbr[f * 3 + 2]]) if (g >= 0 && mine[g] < 0) mine[g] = add(T.tri[g * 3], T.tri[g * 3 + 1], T.tri[g * 3 + 2], g, near[g]);
   const newVert = (a, b, t) => {
     const v = nV0 + NP.length / 3;
     NP.push(px(a) + (px(b) - px(a)) * t, py(a) + (py(b) - py(a)) * t, pz(a) + (pz(b) - pz(a)) * t);
@@ -1183,7 +1256,6 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
     }
     return out;
   };
-  const len2 = (a, b) => (px(a) - px(b)) ** 2 + (py(a) - py(b)) ** 2 + (pz(a) - pz(b)) ** 2;
   const counts = (id, s) => !s.mask || s.mask[par[id]];
   const longest = (id) => {
     const a = lt[id * 3], b = lt[id * 3 + 1], c = lt[id * 3 + 2], e0 = len2(a, b), e1 = len2(b, c), e2 = len2(c, a);
@@ -1242,11 +1314,13 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
   }
   // collect
   let n = 0; for (let id = 0; id < alive.length; id++) n += alive[id];
-  const rest = o.full ? T.nT - mine.reduce((acc, x) => acc + (x >= 0 ? 1 : 0), 0) : 0;
+  const pass = o.full ? null : zl.filter((f) => mine[f] < 0);
+  let rest = 0; if (pass) rest = pass.length; else for (let f = 0; f < T.nT; f++) if (mine[f] < 0) rest++;
   const tri = new Uint32Array((n + rest) * 3), parent = new Int32Array(n + rest), inZone = new Uint8Array(n + rest);
   let j = 0;
-  if (o.full) for (let f = 0; f < T.nT; f++) if (mine[f] < 0) { tri[j * 3] = T.tri[f * 3]; tri[j * 3 + 1] = T.tri[f * 3 + 1]; tri[j * 3 + 2] = T.tri[f * 3 + 2]; parent[j++] = f; }
-  for (let id = 0; id < alive.length; id++) if (alive[id]) { tri[j * 3] = lt[id * 3]; tri[j * 3 + 1] = lt[id * 3 + 1]; tri[j * 3 + 2] = lt[id * 3 + 2]; parent[j] = par[id]; inZone[j++] = inz[id]; }
+  const keep = (f) => { tri[j * 3] = T.tri[f * 3]; tri[j * 3 + 1] = T.tri[f * 3 + 1]; tri[j * 3 + 2] = T.tri[f * 3 + 2]; parent[j] = f; inZone[j++] = zone[f]; };
+  if (pass) for (const f of pass) keep(f); else for (let f = 0; f < T.nT; f++) if (mine[f] < 0) keep(f);
+  for (let id = 0; id < alive.length; id++) if (alive[id]) { tri[j * 3] = lt[id * 3]; tri[j * 3 + 1] = lt[id * 3 + 1]; tri[j * 3 + 2] = lt[id * 3 + 2]; parent[j] = par[id]; inZone[j++] = zone[par[id]]; }
   return { nV0, newPos: Float64Array.from(NP), newNrm: vn0 ? Float32Array.from(NN) : null, tri, parent, inZone, px, py, pz };
 }
 // The triangles of the lists plus every triangle that shares a corner with one of them (a brush stroke passing

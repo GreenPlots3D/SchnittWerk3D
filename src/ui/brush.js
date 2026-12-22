@@ -68,7 +68,7 @@ export function brushMove(e) {
   brush.prevXY = [e.clientX, e.clientY];
   if (hit && prev && brush.lastP && hit.object.userData.index === brush.part) {
     const part = state.parts[brush.part], T = part.topo, off = part.mesh.position;
-    const step = Math.max(0.5 * Math.min(brush.r, T.refLen), 0.1 * T.refLen);
+    const step = Math.max(0.5 * Math.min(brush.r, T.refLen), 0.1 * T.refLen, 0.25 * brush.r);
     const P = [hit.point.x - off.x, hit.point.y - off.y, hit.point.z - off.z], L = brush.lastP;
     const n = Math.min(400, Math.ceil(Math.hypot(P[0] - L[0], P[1] - L[1], P[2] - L[2]) / step) - 1);
     for (let i = 1; i <= n; i++) { const t = i / (n + 1); paintAt(hitAt({ clientX: prev[0] + (e.clientX - prev[0]) * t, clientY: prev[1] + (e.clientY - prev[1]) * t })); }
