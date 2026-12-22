@@ -1871,17 +1871,15 @@ function refineTool(M, minLen, frac) {
 // outline. The top is lifted a little above the cap, so the stub overlaps the selected part instead of touching
 // it face to face (coincident faces leave slivers in booleans).
 const UNDER_CAP_LIFT = 0.3;
-const NO_ROOM = { empty: true }; // no place below the cap is low enough for a stub
-// Highest the stub may reach above the lowest point of the line: twice its length below it (at least 1 mm).
-// Where the cap lies higher (a line climbing steeply) the stub is left out and the cut face follows the line, so
-// the stub stays short and sturdy instead of a tall thin fin. It is left out there rather than cut flat: rest
-// material above a flat top would hold the stub in its pocket.
-const stubRise = (S) => Math.max(1, 2 * (S.depth || 0));
+const NO_ROOM = { empty: true }; // the cap covers no place of the stub outline
+// The stub is as long below the cap everywhere as it is below the lowest point of the line: its end follows the cap
+// instead of lying flat. With a flat end a line that climbs steeply gives a tall wedge reaching deep into the rest;
+// this way the stub stays one even length, and as a vertical sweep of the cap it still slides straight out.
 // Grid step for the space below the cap: fine enough for small models as well (scales with the size of the line)
 const underCapStep = (S) => Math.max(0.02, Math.min(0.5, stubWall(S) / 2, (S.D || 50) / 80));
 function underCapSolid(S, capPts, base, step) {
   const { u, v, w, origin: c } = S;
-  const zMax = S.coef[0] + Math.max(0, S.hMin) + stubRise(S);
+  const reach = Math.max(0, S.hMin) + UNDER_CAP_LIFT;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const poly of base) for (const q of poly) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
   if (!(x1 > x0 && y1 > y0)) return null;
@@ -1906,11 +1904,11 @@ function underCapSolid(S, capPts, base, step) {
   }
   // grid points the cap does not cover (outside the line) allow nothing
   let any = false;
-  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { if (H[k] > zMax) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + UNDER_CAP_LIFT); any = true; } } }
+  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + UNDER_CAP_LIFT); any = true; } }
   if (!any) return NO_ROOM;
   const N = (nx + 1) * (ny + 1), pos = new Float32Array(N * 6), tri = [];
   const put = (k, x, y, z) => { const p = add(add(add(c, mul(u, x)), mul(v, y)), mul(w, z)); pos[k * 3] = p[0]; pos[k * 3 + 1] = p[1]; pos[k * 3 + 2] = p[2]; };
-  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, zb); }
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, Math.max(zb, H[k] - reach)); }
   const id = (i, j) => j * (nx + 1) + i;
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const a = id(i, j), b = id(i + 1, j), q = id(i + 1, j + 1), d = id(i, j + 1);
@@ -1947,7 +1945,7 @@ function stubFootprint(S, body, C, U, inv, wall, base) {
 }
 // The allowed stub outline (cross-section in the stub frame), null if nothing needs limiting, or { empty: true }
 function stubFootprintOutline(S, body, C, U, inv, wall, base) {
-  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = Math.min(z0 + Math.max(0, S.hMax), zLine + stubRise(S)) + UNDER_CAP_LIFT + 0.5;
+  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
   if (zTop - zLine < 0.3) return null;
   const bc = body.intersect(C), loc = bc.transform(inv); bc.delete();
   const uLoc = U.transform(inv);
@@ -2039,7 +2037,9 @@ function planeSplit(A, B, S, capPts, tol, body) {
     const Q = stubFootprint(S, body, C, U, inv, wall, base);
     if (Q && Q.empty) { U.delete(); uK.delete(); drop(); C.delete(); P1.delete(); if (Ps) Ps.delete(); S.steep = true; return null; }
     const clipTo = (m) => { let r = m.intersect(U); if (Q) { const r2 = r.intersect(Q); r.delete(); r = r2; } m.delete(); return r; };
-    P1 = clipTo(P1); if (Ps) Ps = clipTo(Ps);
+    P1 = clipTo(P1);
+    // the stub keeps the play at its end as well: the space below the cap moved up by it
+    if (Ps) { const Ut = U.translate(mul(w, tol)), r = Ps.intersect(Ut); Ut.delete(); Ps.delete(); Ps = r; if (Q) { const r2 = Ps.intersect(Q); Ps.delete(); Ps = r2; } }
     U.delete(); if (Q) Q.delete();
   }
   C.delete();
