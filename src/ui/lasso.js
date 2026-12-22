@@ -212,6 +212,11 @@ export function lassoUp() {
   const part = state.parts[reg.partIdx]; if (part) lassoRegion(part);
 }
 let dotTex = null;
+// A round dot of fixed screen size (pixels) at a point: does not grow with the model or the zoom
+export function screenDot(p, color, size) {
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  return new THREE.Points(g, new THREE.PointsMaterial({ color, size, sizeAttenuation: false, map: dotTexture(), alphaTest: 0.5, transparent: true, depthTest: false }));
+}
 function dotTexture() {
   if (dotTex) return dotTex;
   const c = document.createElement('canvas'); c.width = c.height = 32;

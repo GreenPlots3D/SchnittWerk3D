@@ -3,14 +3,14 @@ import * as THREE from 'three';
 import * as C from '../core.js';
 import * as R from '../region.js';
 import { $, fmt, state, lassoLike } from './context.js';
-import { getRegionWorker, reg, regionWorkerCall } from './region-tool.js';
+import { applyOps, getRegionWorker, reg, regionWorkerCall, wandOpsKey } from './region-tool.js';
 import { JOINT_TYPES } from './joint-tool.js';
 import { capConn, CONN_TYPES, connOpts, connParams, capTypeAt, isPegLike, manualFor, placing, updatePlaceBox } from './connectors.js';
 import { pushEdit } from './history.js';
 import { previewGroup, scene } from './scene.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { lineLoop } from './suggest.js';
-import { drawLasso, strokeLines } from './lasso.js';
+import { drawLasso, screenDot, strokeLines } from './lasso.js';
 import { brush } from './brush.js';
 import { updateHint } from './modes.js';
 import { tl } from '../i18n.js';
@@ -166,14 +166,18 @@ export function capPins(part, cap, co) {
   return ok;
 }
 
-function selectionField(T) {
+// Display field per vertex (0..1) of the selection. With base, only that label (the brush strokes are drawn
+// exactly on top, see exactBrush).
+function selectionField(T, base = null) {
+  const L = base || reg.lab;
   const nV = T.pos.length / 3, sum = new Float32Array(nV), tot = new Float32Array(nV);
-  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (reg.lab[f]) sum[v] += a; } }
+  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (L[f]) sum[v] += a; } }
   let w = new Float32Array(nV); for (let v = 0; v < nV; v++) w[v] = tot[v] ? sum[v] / tot[v] : 0;
   // average once, only at the boundary
   const acc = new Float32Array(nV), cnt = new Float32Array(nV);
   for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; const m = (w[a] + w[b] + w[c]) / 3; acc[a] += m; acc[b] += m; acc[c] += m; cnt[a]++; cnt[b]++; cnt[c]++; }
   for (let v = 0; v < nV; v++) if (w[v] > 0 && w[v] < 1 && cnt[v]) w[v] = 0.5 * w[v] + 0.5 * acc[v] / cnt[v];
+  if (base) return w;
   // Painted strokes: their real brush field instead of triangle averaging (also after releasing)
   let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
   const exact = true;
@@ -219,6 +223,88 @@ function selectionField(T) {
     }
   }
   return w;
+}
+// Brush strokes with their exact round edge: the triangles under the strokes are split along the edge (on a copy,
+// only for the display), so the coloured area and the line end where the brush really painted, also when the
+// brush is smaller than the triangles of the working mesh. Below the strokes lies what the magic wand selected
+// (snapped as when cutting). Returns null where that is not known (lasso or earlier strokes below), then the
+// triangle display applies; so it does for brushes far larger than the triangles.
+const objIds = new WeakMap(); let objNext = 1;
+const objId = (o) => { if (!o) return 0; let i = objIds.get(o); if (!i) { i = objNext++; objIds.set(o, i); } return i; };
+let exactCache = null;
+// Distance field per stroke, kept between frames
+const fieldCache = new WeakMap();
+function strokeFieldOf(s, reach) {
+  const c = fieldCache.get(s.stamps);
+  // the field takes on brush points added to a stroke being painted by itself
+  if (c && c.r === s.r && c.reach === reach) return c.f;
+  const f = R.strokeField(s.stamps, s.r, reach); fieldCache.set(s.stamps, { r: s.r, reach, f });
+  return f;
+}
+function exactBase(T, lastOther) {
+  if (lastOther < 0) return exactBase.zero && exactBase.zero.length === T.nT ? exactBase.zero : (exactBase.zero = new Uint8Array(T.nT));
+  for (let i = 0; i <= lastOther; i++) if (reg.ops[i].kind !== 'wand' && reg.ops[i].kind !== 'part') return null;
+  const key = wandOpsKey(T);
+  if (reg.wandBase && reg.wandBase.key === key && reg.wandBase.lab.length === T.nT) return reg.wandBase.lab;
+  if (!(exactBase.raw && exactBase.raw.key === key)) exactBase.raw = { key, lab: applyOps(T, true) };
+  return exactBase.raw.lab;
+}
+function exactInputs(T) {
+  let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
+  const ops = reg.ops.filter((o, i) => o.kind === 'brush' && i > lastOther && o.stamps && o.stamps.length && o.r > 0);
+  const strokes = ops.map((o) => ({ stamps: o.stamps, r: o.r, op: o.op, faces: o.faces }));
+  if (brush.active && brush.part === reg.partIdx && brush.stamps && brush.stamps.length) strokes.push({ stamps: brush.stamps, r: brush.r, op: brush.op, faces: brush.faces });
+  if (!strokes.length || ops.length !== reg.ops.filter((o) => o.kind === 'brush').length) return null;
+  // A brush much larger than the triangles already shows a round edge on the triangle display (and costs less
+  // per frame); the exact edge is needed where the brush comes close to the triangle size
+  if (Math.min(...strokes.map((s) => s.r)) > 4 * T.refLen) return null;
+  const base = exactBase(T, lastOther); if (!base) return null;
+  return { strokes, base };
+}
+function exactBrush(part, T, { strokes, base }) {
+  const reach = 3 * (T.refLen || 0.5);
+  const fs = strokes.map((s) => ({ f: strokeFieldOf(s, reach + s.r), sub: s.op === 'sub' }));
+  const rMin = Math.min(...strokes.map((s) => s.r)), h = Math.max(T.refLen / 8, Math.min(rMin * 0.4, T.refLen));
+  const lift = part.hi ? T.refLen * 0.3 : 0, liftLine = part.hi ? T.refLen * 0.35 : T.refLen * 0.05;
+  // Per triangle the result is kept; while a stroke grows only the triangles near its new part are redone
+  const key = T.uid + '|' + objId(base) + '|' + h + '|' + lift + '|' + strokes.map((s) => objId(s.stamps) + ':' + s.r + ':' + s.op).join(',');
+  const lens = strokes.map((s) => s.stamps.length);
+  let c = exactCache;
+  const grown = c && c.key === key && lens.every((n, i) => n >= c.lens[i]);
+  if (!grown) c = exactCache = { key, lens, parts: new Map(), res: null };
+  const zone = R.faceRing(T, strokes.map((s) => s.faces));
+  // boxes around the new parts of the strokes
+  const boxes = [];
+  if (grown) strokes.forEach((s, i) => {
+    if (lens[i] === c.lens[i]) return;
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], e = s.r + 2 * reach;
+    for (let k = Math.max(0, c.lens[i] - 1); k < lens[i]; k++) for (let q = 0; q < 3; q++) { mn[q] = Math.min(mn[q], s.stamps[k][q] - e); mx[q] = Math.max(mx[q], s.stamps[k][q] + e); }
+    boxes.push([mn, mx]);
+  });
+  const dirty = (f) => boxes.some(([mn, mx]) => { const x = T.cen[f * 3], y = T.cen[f * 3 + 1], z = T.cen[f * 3 + 2]; return x >= mn[0] && y >= mn[1] && z >= mn[2] && x <= mx[0] && y <= mx[1] && z <= mx[2]; });
+  const vn = topoNormals(T);
+  let changed = !grown || !c.res;
+  for (let f = 0; f < T.nT; f++) {
+    if (!zone[f]) { if (c.parts.has(f)) { c.parts.delete(f); changed = true; } continue; }
+    if (c.parts.has(f) && !dirty(f)) continue;
+    const fill = { pos: [], nrm: [] }, line = [];
+    R.strokePatch(T, f, vn, fs, !!base[f], h, lift, liftLine, fill, line);
+    c.parts.set(f, fill.pos.length || line.length ? { pos: fill.pos, nrm: fill.nrm, line } : null);
+    changed = true;
+  }
+  c.lens = lens;
+  if (!changed) return c.res;
+  let nf = 0, nl = 0; for (const v of c.parts.values()) if (v) { nf += v.pos.length; nl += v.line.length; }
+  const pos = new Float32Array(nf), nrm = new Float32Array(nf), line = new Float32Array(nl);
+  let i = 0, j = 0; for (const v of c.parts.values()) if (v) { pos.set(v.pos, i); nrm.set(v.nrm, i); i += v.pos.length; line.set(v.line, j); j += v.line.length; }
+  if (c.res && c.res.mesh) c.res.mesh.geometry.dispose();
+  let mesh = null;
+  if (nf) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
+  }
+  c.res = { zone, mesh, line };
+  return c.res;
 }
 export let activeOverlay = null;
 function regionOverlay(part, T) {
@@ -279,7 +365,7 @@ export function renderRegionPreview() {
   const T = part.topo, off = part.mesh.position;
   const s = C.bbox(part.m).size; const rMark = Math.max(0.4, Math.hypot(...s) / 320);
   for (const sd of reg.tool === 'auto' ? reg.seeds : []) {
-    const mk = new THREE.Mesh(new THREE.SphereGeometry(rMark, 16, 12), new THREE.MeshBasicMaterial({ color: sd.label ? 0x22c55e : 0xef4444, depthTest: false }));
+    const mk = screenDot([0, 0, 0], sd.label ? 0x22c55e : 0xef4444, 9);
     mk.position.set(...sd.p).add(off); mk.renderOrder = 12; previewGroup.add(mk);
   }
   if (lassoLike(reg.tool)) drawLasso(part, T, off, rMark);
@@ -294,11 +380,18 @@ export function renderRegionPreview() {
     pm.position.copy(off); previewGroup.add(pm);
   }
   const ov = regionOverlay(part, T);
-  const w = selectionField(T);
+  const exIn = !pm && !window.__noExactBrush ? exactInputs(T) : null;
+  let w = selectionField(T, exIn ? exIn.base : null), ex = null;
+  if (exIn) { try { ex = exactBrush(part, T, exIn); } catch (e) { console.warn('exact brush preview failed', e); ex = null; w = selectionField(T); } }
+  if (ex && ex.mesh) {
+    ex.mesh.material = new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+    ex.mesh.position.copy(off); previewGroup.add(ex.mesh);
+  }
   const nV = w.length, col = ov.col.array, idx = ov.idx.array;
   for (let v = 0; v < nV; v++) col[v * 4 + 3] = Math.round(Math.min(1, Math.max(0, w[v])) * 255);
   let n = 0;
-  for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
+  const skip = ex ? ex.zone : null;
+  for (let f = 0; f < T.nT; f++) { if (skip && skip[f]) continue; const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
   ov.col.needsUpdate = true;
   ov.idx.clearUpdateRanges(); ov.idx.addUpdateRange(0, Math.max(1, n)); ov.idx.needsUpdate = true;
   ov.g.setDrawRange(0, n);
@@ -308,8 +401,9 @@ export function renderRegionPreview() {
   const hasBrush = reg.ops.some((o) => o.kind === 'brush');
   if (hasBrush) {
     // With the brush: show the line where the round edge really lies (across the triangles)
-    const vn = topoNormals(T), seg = R.isoSegments(T, w), arr = new Float32Array(seg.length * 3);
+    const vn = topoNormals(T), seg = R.isoSegments(T, w, 0.5, skip), nx = ex ? ex.line.length : 0, arr = new Float32Array(seg.length * 3 + nx);
     seg.forEach((p, i) => { const a = p[3], b = p[4]; for (let k = 0; k < 3; k++) arr[i * 3 + k] = p[k] + (vn[a * 3 + k] + vn[b * 3 + k]) * 0.5 * lift; });
+    if (nx) arr.set(ex.line, seg.length * 3);
     const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const l = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff })); l.position.copy(off); l.renderOrder = 9; previewGroup.add(l);
   } else if (pathOnly()) {

@@ -4,6 +4,11 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Brush: a fast stroke stays one closed band instead of a dotted line (the stroke is filled between pointer events)
+- Brush: the edge of a stroke is round and exact in the preview and in the cut, also with a brush smaller than the triangles of large models. The triangles under the stroke edge are split along it, the separation line lies on the coloured edge, and thin strokes are no longer lost when cutting on the original
+- Points tool and neck finder: the markers are small dots of fixed screen size instead of growing with the model
+
 ## [0.1.0-beta.2] - 2026-12-21
 
 ### Security
