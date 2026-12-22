@@ -737,7 +737,7 @@ export function planRegionCut(T0, lab, opts = {}) {
 export function restubPlan(T0, plan, opts) {
   for (const cap of plan.caps) {
     if (cap.flush) cap.pf = cap.pf0;
-    cap.flush = null; cap.flushTris = cap.flushLine = cap.flushTop = cap.flushSolid = null;
+    cap.flush = null; cap.columnCut = false; cap.flushTris = cap.flushLine = cap.flushTop = cap.flushSolid = null;
   }
   if ((opts.flush || opts.face === 'plane') && T0.cen) attachSupport(T0, plan, opts);
   return plan;
@@ -2044,17 +2044,30 @@ function stubPlace(S, solid, capPts) {
   S.shiftLimited = false; S.rectLimited = false; S.place = null;
   if (!best || best.area() < 1) { if (best) best.delete(); inner.delete(); return null; }
   if (S.rect) {
-    // rounded rectangle at the thickest spot (plus the offset), kept inside the allowed area
+    // rounded rectangle at the thickest spot (plus the offset). It always stays a whole rectangle: moved, it stops
+    // where it would leave the allowed area; too large for its place, it is made smaller about its middle
     const t = thickestSpot(best);
     if (!t) { best.delete(); inner.delete(); return null; }
     const R = { ...S.rect, ax: mainAxis(best) }, fit = R.w > 0 && R.h > 0 ? null : rectFit(R, best, t);
     best.delete();
-    const w = R.w > 0 ? R.w : fit[0] * S.size, h = R.h > 0 ? R.h : fit[1] * S.size;
-    const c = S.shift ? [t.c[0] + S.shift[0], t.c[1] + S.shift[1]] : t.c;
+    let w = R.w > 0 ? R.w : fit[0] * S.size, h = R.h > 0 ? R.h : fit[1] * S.size;
+    const fits = (c, k = 1) => { const r = rectOutline(R, c, w * k, h * k); if (!r) return false; const a0 = r.area(), x = r.intersect(inner), ok = x.area() >= 0.995 * a0; r.delete(); x.delete(); return ok; };
+    const bisect = (ok) => { let lo = 0, hi = 1; for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
+    const at = (q) => (S.shift ? [t.c[0] + q * S.shift[0], t.c[1] + q * S.shift[1]] : t.c);
+    let c = at(1);
+    if (!fits(c)) {
+      if (S.shift && fits(at(0))) { const q = bisect((m) => fits(at(m))); c = at(q); S.shiftLimited = true; }
+      else {
+        // no room for this size here: smaller about the middle (at the offset place, else at the thickest spot)
+        if (!fits(c, 0.02) && S.shift) { const q = bisect((m) => fits(at(m), 0.02)); c = at(q); S.shiftLimited = true; }
+        const k = bisect((m) => fits(c, m));
+        w *= k; h *= k; S.rectLimited = true;
+      }
+    }
+    if (w * h < 1) { inner.delete(); return null; }
     const r = rectOutline(R, c, w, h);
     if (!r) { inner.delete(); return null; }
-    const a0 = r.area(); best = r.intersect(inner); r.delete(); inner.delete();
-    if (best.area() < 0.97 * a0) S.rectLimited = true;
+    best = r.intersect(inner); r.delete(); inner.delete();
     S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0) };
     if (best.area() < 1) { best.delete(); return null; }
     return stubMainPiece(best);
@@ -2176,6 +2189,12 @@ function attachSupport(T0, plan, opts = {}) {
     const poly2 = P.map((p) => { const d = sub(p, center); return [dot(d, S.u), dot(d, v2)]; });
     cap.flush = S; cap.pf0 = cap.pf; maxD = Math.max(maxD, S.D);
     cap.pf = { center, basis: { u: S.u, v: v2, w: intoA }, normal: intoA, poly2 };
+    // a selection below its line that the stub cannot hold is cut as a column (see sunkenCut): the preview shows
+    // that instead of a stub the cut would not make
+    if (S.plane && plan.caps.length === 1 && plan.lab && isSunken(measureSunken(plan, cap)) && !stubHoldsSunken(plan, S)) {
+      cap.flush = null; cap.pf = cap.pf0; cap.columnCut = true; continue;
+    }
+    cap.columnCut = false;
     if (S.sunk) {
       let base = stubBase(S), pv;
       // the preview shows the stub as the cut makes it, computed on the working mesh (the cut computes it again on
@@ -2343,9 +2362,21 @@ export const isSunken = (m) => m.below > SUNKEN_MIN && m.below > 0.1 * m.above;
 // A sunken line becomes a straight column through the line (an insert without clearance) reaching SUNKEN_FLOOR
 // below the deepest selected point: the cut part is everything of the body inside the column, the rest gets the
 // matching pocket. A chosen insert keeps its clearance and wall angle but gets at least that depth.
+// A straight cut with a stub copes with a selection below its line as long as the whole selection lies above the
+// end of the stub (the column takes everything above it): then no column cut is needed
+function stubHoldsSunken(plan, S) {
+  if (!S || !S.plane || !S.sunk || !plan.lab) return false;
+  const T = plan.T, z0 = S.coef[0] + Math.min(0.3, 0.25 * S.depth);
+  for (let f = 0; f < T.nT; f++) {
+    if (!plan.lab[f]) continue;
+    for (let k = 0; k < 3; k++) { const q = T.tri[f * 3 + k]; if ((T.pos[q * 3] - S.origin[0]) * S.w[0] + (T.pos[q * 3 + 1] - S.origin[1]) * S.w[1] + (T.pos[q * 3 + 2] - S.origin[2]) * S.w[2] < z0) return false; }
+  }
+  return true;
+}
 function sunkenCut(plan, capOpts) {
   if (plan.caps.length !== 1) return { plan, capOpts };
   const cap0 = plan.caps[0], o = capOpts[0] || { type: 'flat' };
+  if (o.type !== 'insert' && cap0.flush && stubHoldsSunken(plan, cap0.flush)) return { plan, capOpts };
   const m = measureSunken(plan, cap0);
   if (!isSunken(m)) return { plan, capOpts };
   const cap = cap0.flush ? withoutFlush(cap0) : cap0;
@@ -2377,7 +2408,7 @@ function regionCapsFlush(ctx, idxs) {
     const r = S.sunk ? planeSplit(ctx.A, ctx.B, S, capPts, tol, ctx.body) : flushSplit(ctx.A, ctx.B, S, capPts);
     if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
     if (S.sunk) ctx.stubs++;
-    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + tl('An der Oberfläche begrenzt: größer oder weiter verschoben würde der Stummel durch die Oberfläche brechen.') : S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
+    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
 }
 // Inserts, pins and connectors of the given lines
