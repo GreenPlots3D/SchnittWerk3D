@@ -97,6 +97,10 @@ Das ist erst seit Kurzem möglich, und es ändert nichts am Wert professioneller
 
 KI-Code kann Fehler enthalten. Jede Version wird automatisch getestet, und neue Funktionen werden im Testdruck geprüft. Trotzdem helfen Fehlerberichte sehr.
 
+## Gefällt dir Schnittwerk?
+
+Wenn dir Schnittwerk nützt, freut sich das Projekt über einen ⭐ über den Knopf **Star** oben rechts auf dieser Seite. Das hilft anderen, es zu finden. Dafür brauchst du ein kostenloses GitHub-Konto; zum Herunterladen und Nutzen nicht.
+
 ## Projekt unterstützen
 
 Schnittwerk ist und bleibt kostenlos.
