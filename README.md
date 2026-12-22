@@ -97,6 +97,10 @@ This has only recently become possible, and it does not diminish the value of pr
 
 AI-written code can contain bugs. Every version is tested automatically and new features are checked with real test prints, but bug reports are still a great help.
 
+## Like Schnittwerk?
+
+If Schnittwerk is useful to you, please consider giving the repository a ⭐ with the **Star** button at the top right of this page. It helps others find the project. A free GitHub account is needed for that; downloading and using the app does not require one.
+
 ## Support the project
 
 Schnittwerk is and will stay free.
