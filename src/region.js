@@ -1620,16 +1620,104 @@ function refineTool(M, minLen, frac) {
   const b = M.boundingBox(), d = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
   const r = M.refineToLength(Math.max(minLen, d * frac)); M.delete(); return r;
 }
+// Space below the old cut face (the cap over the line), down to beneath the end of the stub, as a solid in world
+// coordinates, or null if the cap folds over itself seen along the stub direction. Stub and pocket are clipped
+// to it: where the line climbs steeply (round the base of a beak, under an eye), a straight column through the
+// line also contains material of the rest that lies beside the line, above the cap. Without the clip the pocket
+// would hollow out that material from below and leave a thin, torn skin on the visible surface of the rest.
+// The top is lifted a little above the cap, so the stub overlaps the selected part instead of touching it face
+// to face (coincident faces leave slivers in booleans).
+const UNDER_CAP_LIFT = 0.3;
+function underCapSolid(S, capPts) {
+  const { u, v, w, origin: c } = S;
+  const idx = new Map(), xy = [], zs = [], tri = [];
+  const at = (p) => {
+    const k = p[0] + ',' + p[1] + ',' + p[2];
+    let i = idx.get(k);
+    if (i === undefined) { const d = sub(p, c); i = zs.length; idx.set(k, i); xy.push([dot(d, u), dot(d, v)]); zs.push(dot(d, w)); }
+    return i;
+  };
+  let pos = 0, neg = 0;
+  const area = (a, b, q) => (xy[b][0] - xy[a][0]) * (xy[q][1] - xy[a][1]) - (xy[q][0] - xy[a][0]) * (xy[b][1] - xy[a][1]);
+  for (let t = 0; t + 2 < capPts.length; t += 3) {
+    const a = at(capPts[t]), b = at(capPts[t + 1]), q = at(capPts[t + 2]);
+    if (a === b || b === q || a === q) continue;
+    const ar = area(a, b, q);
+    if (ar > 0) pos += ar; else neg -= ar;
+    tri.push([a, b, q]);
+  }
+  if (!tri.length) return null;
+  const flip = neg > pos, tot = pos + neg, n = zs.length, zb = S.coef[0] - 1;
+  if (Math.min(...zs) <= zb) return null;
+  const topAt = (i) => add(add(add(c, mul(u, xy[i][0])), mul(v, xy[i][1])), mul(w, zs[i] + UNDER_CAP_LIFT));
+  const botAt = (i) => add(add(add(c, mul(u, xy[i][0])), mul(v, xy[i][1])), mul(w, zb));
+  // A cap that folds back on itself seen along the stub direction (a line climbing steeply round a beak): the
+  // space below it is the union of one prism per cap triangle
+  if (Math.min(pos, neg) > 1e-4 * tot) {
+    const prisms = [];
+    for (const t of tri) {
+      if (Math.abs(area(t[0], t[1], t[2])) < 1e-9) continue;
+      try { const h = W.Manifold.hull([...t.map(topAt), ...t.map(botAt)]); if (h.isEmpty()) h.delete(); else prisms.push(h); } catch (e) { /* degenerate triangle */ }
+    }
+    if (!prisms.length) return null;
+    const m = W.Manifold.union(prisms); prisms.forEach((x) => x.delete());
+    if (m.isEmpty()) { m.delete(); return null; }
+    return m;
+  }
+  const P = new Float64Array(n * 6);
+  for (let i = 0; i < n; i++) { P.set(topAt(i), i * 3); P.set(botAt(i), (n + i) * 3); }
+  const T = [], edges = new Map();
+  for (const t0 of tri) {
+    const t = flip ? [t0[0], t0[2], t0[1]] : t0;
+    T.push(t[0], t[1], t[2], n + t[0], n + t[2], n + t[1]);
+    for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], key = a < b ? a + ',' + b : b + ',' + a; const e = edges.get(key); if (e) e.n++; else edges.set(key, { a, b, n: 1 }); }
+  }
+  // side walls along the rim of the cap (edges used by one triangle only), facing outwards
+  for (const e of edges.values()) if (e.n === 1) T.push(e.b, e.a, n + e.a, e.b, n + e.a, n + e.b);
+  try {
+    const m = manifoldFromMesh({ pos: Float32Array.from(P), tri: Uint32Array.from(T) });
+    if (m.isEmpty() || m.volume() <= 0) { m.delete(); return null; }
+    return m;
+  } catch (e) { return null; }
+}
+// Solid (world coordinates) that keeps a wall to the outer surface of the model above the lowest point of the
+// line: a stack of thin slabs, each the cross-section of the model inside the column at both of its heights with
+// the wall taken off. Below that point it allows everything (the stub outline already keeps the wall there).
+// Returns null if there is nothing above the lowest point (a flat line).
+function insideWall(S, body, C, inv, wall) {
+  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = z0 + Math.max(0, S.hMax) + 0.5;
+  if (zTop - zLine < 0.3) return null;
+  const bc = body.intersect(C), loc = bc.transform(inv); bc.delete();
+  const bb = loc.boundingBox(), pad = 5;
+  const n = Math.max(2, Math.min(48, Math.ceil((zTop - zLine) / 0.5)));
+  const dz = (zTop - zLine) / n;
+  const cut = (z) => { const sl = loc.slice(z), o = sl.offset(-wall, 'Round', 2, 24); sl.delete(); return o; };
+  const slabs = [];
+  const rect = W.CrossSection.square([bb.max[0] - bb.min[0] + 2 * pad, bb.max[1] - bb.min[1] + 2 * pad]).translate([bb.min[0] - pad, bb.min[1] - pad]);
+  const low = rect.extrude(zLine - (z0 - 2)); slabs.push(low.translate([0, 0, z0 - 2])); low.delete();
+  let prev = cut(zLine);
+  for (let k = 0; k < n; k++) {
+    const za = zLine + k * dz, next = cut(za + dz), o = prev.intersect(next);
+    prev.delete(); prev = next;
+    if (o.isEmpty()) { o.delete(); break; }
+    const e = o.extrude(dz + 1e-3); o.delete();
+    slabs.push(e.translate([0, 0, za])); e.delete();
+  }
+  prev.delete(); rect.delete(); loc.delete();
+  const q = W.Manifold.union(slabs); slabs.forEach((x) => x.delete());
+  const m = q.transform(frameMat(S)); q.delete();
+  return m;
+}
 function planeSplit(A, B, S, capPts, tol, body) {
   S.tooSmall = false;
   const C = stubSolid(S, 0, null, true); if (!C) return null;
   // The column only selects material (it is not part of the result), so it can be split finely
-  const Cr = refineTool(C, 0.5, 0.05);
+  const Cr = refineTool(C.refineToLength(1e9), 0.5, 0.05);
   const up = B.intersect(Cr); Cr.delete();
   const touches = capToucher(capPts), keep = [], other = [];
   for (const p of up.decompose()) { if (p.volume() > 1e-4 && touches(p)) keep.push(p); else if (p.volume() > 1e-4) other.push(p); else p.delete(); }
   up.delete();
-  if (!keep.length) { other.forEach((p) => p.delete()); return null; }
+  if (!keep.length) { other.forEach((p) => p.delete()); C.delete(); return null; }
   const uK = W.Manifold.union(keep); keep.forEach((p) => p.delete());
   // Cross-sections of that material below the line, intersected, then a wall taken off
   const { u, v, w, origin: c } = S;
@@ -1650,10 +1738,20 @@ function planeSplit(A, B, S, capPts, tol, body) {
   const Fi = want ? Fw.intersect(want) : Fw; if (want) { want.delete(); Fw.delete(); }
   const base = stubMainPiece(Fi);
   const drop = () => other.forEach((p) => p.delete());
-  if (!base) { uK.delete(); drop(); S.tooSmall = true; return null; }
+  if (!base) { uK.delete(); drop(); C.delete(); S.tooSmall = true; return null; }
   // stub and pocket end up in the parts: coarser, so their flat faces get only a few more triangles
-  const P1 = refineTool(stubSolid(S, 0, base), 2, 0.2), Ps = tol > 0 ? refineTool(stubSolid(S, tol, base), 2, 0.2) : null;
-  if (!P1) { uK.delete(); drop(); if (Ps) Ps.delete(); return null; }
+  let P1 = refineTool(stubSolid(S, 0, base), 2, 0.2), Ps = tol > 0 ? refineTool(stubSolid(S, tol, base), 2, 0.2) : null;
+  if (!P1) { uK.delete(); drop(); C.delete(); if (Ps) Ps.delete(); return null; }
+  // Above the lowest point of the line the column can reach the surface of the rest beside the line (a line
+  // climbing round the base of a beak runs below an eye or a cheek there): keep the wall to the surface at
+  // every height, so the pocket never breaks through the visible surface of the rest
+  const Q = insideWall(S, body, C, inv, wall);
+  if (Q) {
+    const p2 = P1.intersect(Q); P1.delete(); P1 = p2;
+    if (Ps) { const s2 = Ps.intersect(Q); Ps.delete(); Ps = s2; }
+    Q.delete();
+  }
+  C.delete();
   // Pocket and stub are cut with the stub solids themselves, not with their intersection with B: that intersection
   // shares the cut face with A and B, and booleans on coincident faces leave needle-shaped slivers and tiny
   // tunnels around the opening. The stub solids lie inside the column, so only column material that does not
@@ -1661,10 +1759,15 @@ function planeSplit(A, B, S, capPts, tol, body) {
   uK.delete();
   let stub = body.intersect(Ps || P1), pocket = P1;
   if (Ps) Ps.delete();
+  const U = underCapSolid(S, capPts);
+  if (U) {
+    const s2 = stub.intersect(U), p2 = pocket.intersect(U);
+    stub.delete(); pocket.delete(); U.delete(); stub = s2; pocket = p2;
+  }
   if (other.length) {
     const o = W.Manifold.union(other); drop();
-    const s2 = stub.subtract(o), p2 = P1.subtract(o);
-    stub.delete(); P1.delete(); o.delete(); stub = s2; pocket = p2;
+    const s2 = stub.subtract(o), p2 = pocket.subtract(o);
+    stub.delete(); pocket.delete(); o.delete(); stub = s2; pocket = p2;
   }
   const vol = stub.volume();
   if (vol < 1e-3) { stub.delete(); pocket.delete(); return null; }
