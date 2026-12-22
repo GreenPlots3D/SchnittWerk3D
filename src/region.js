@@ -1915,7 +1915,9 @@ function underCapSolid(S, capPts, base, step) {
   try {
     const m = manifoldFromMesh({ pos, tri: Uint32Array.from(tri) });
     if (m.isEmpty() || !(m.volume() > 0)) { m.delete(); return null; }
-    return m;
+    // the flat grid has far more triangles than its shape needs; fewer keep the booleans with it fast
+    const r = m.simplify(Math.min(0.1, step / 4)); m.delete();
+    return r;
   } catch (e) { return null; }
 }
 // Footprint check of the stub above the lowest point of the line. The stub reaches up to the cap (see
@@ -1926,6 +1928,16 @@ function underCapSolid(S, capPts, base, step) {
 // prism (world coordinates) of the allowed outline, null if nothing needs limiting, or { empty: true } if no stub
 // is left.
 function stubFootprint(S, body, C, U, inv, wall, base) {
+  const best = stubFootprintOutline(S, body, C, U, inv, wall, base);
+  if (!best || best.empty) return best;
+  const z0 = S.coef[0], zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
+  const e = best.extrude(zTop - z0 + 4); best.delete();
+  const m0 = e.translate([0, 0, z0 - 2]); e.delete();
+  const m = m0.transform(frameMat(S)); m0.delete();
+  return m;
+}
+// The allowed stub outline (cross-section in the stub frame), null if nothing needs limiting, or { empty: true }
+function stubFootprintOutline(S, body, C, U, inv, wall, base) {
   const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
   if (zTop - zLine < 0.3) return null;
   const bc = body.intersect(C), loc = bc.transform(inv); bc.delete();
@@ -1950,10 +1962,30 @@ function stubFootprint(S, body, C, U, inv, wall, base) {
   let best = null; for (const p of ok.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
   ok.delete();
   if (!best || best.area() < 1) { if (best) best.delete(); return { empty: true }; }
-  const e = best.extrude(zTop - z0 + 4); best.delete();
-  const m0 = e.translate([0, 0, z0 - 2]); e.delete();
-  const m = m0.transform(frameMat(S)); m0.delete();
-  return m;
+  const thin = best.simplify(0.1); best.delete();
+  return thin;
+}
+// The same limit for the preview, computed on the working mesh around the stub column: the stub outline the cut
+// will use (polygons in the stub frame), the unchanged base if nothing needs limiting, or null if no stub is left
+function previewStubBase(S, T0, capPts, base) {
+  const C = stubSolid(S, 0, null, true); if (!C) return base;
+  let near = null, U = null;
+  try {
+    U = underCapSolid(S, capPts, base, Math.min(0.5, stubWall(S) / 2));
+    if (!U) return base;
+    const bb = C.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
+    const ref = { pos: T0.pos, tri: T0.tri }, cb = clipToBox(T0.pos, T0.tri, box, ref);
+    if (!cb.near.tri.length) return base;
+    near = new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: cb.near.pos, triVerts: cb.near.tri }));
+    const { u, v, w, origin: c } = S;
+    const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
+    const out = stubFootprintOutline(S, near, C, U, inv, stubWall(S), base);
+    if (!out) return base;
+    if (out.empty) return null;
+    const polys = out.toPolygons(); out.delete();
+    return polys;
+  } catch (e) { return base; }
+  finally { C.delete(); if (U) U.delete(); if (near) near.delete(); }
 }
 function planeSplit(A, B, S, capPts, tol, body) {
   S.tooSmall = false; S.steep = false;
@@ -2025,11 +2057,11 @@ function attachSupport(T0, plan, opts = {}) {
   for (const cap of plan.caps) {
     const P = cap.loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]);
     const S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
-    cap.noStub = !S && opts.face === 'plane';
+    cap.noStub = !S && opts.face === 'plane'; cap.flatNoStub = false;
     if (!S) continue;
     // An almost flat line with no depth needs no stub (it would only be a ragged recess a fraction of a millimetre
     // deep): the cut face follows the line there
-    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) continue;
+    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) { cap.flatNoStub = true; continue; }
     // Frame for connectors: the support surface at the middle of the line, normal into the selection
     const intoA = S.supportIsB ? S.w : mul(S.w, -1), v2 = S.supportIsB ? S.v : mul(S.v, -1);
     const center = onSupport(S, S.origin);
@@ -2037,7 +2069,10 @@ function attachSupport(T0, plan, opts = {}) {
     cap.flush = S; cap.pf0 = cap.pf; maxD = Math.max(maxD, S.D);
     cap.pf = { center, basis: { u: S.u, v: v2, w: intoA }, normal: intoA, poly2 };
     if (S.sunk) {
-      const base = stubBase(S), sp = stubPreview(S, base);
+      let base = stubBase(S);
+      // the limited outline only matters for the preview (the cut computes it again on the real material)
+      if (base && opts.preview !== false) { const PV = (q) => q < plan.extra.base ? [T.pos[q * 3], T.pos[q * 3 + 1], T.pos[q * 3 + 2]] : plan.extra.list[q - plan.extra.base]; const capPts = []; for (const t of cap.tris) for (const q of t) capPts.push(PV(q)); base = previewStubBase(S, T0, capPts, base); if (!base) S.steep = true; }
+      const sp = stubPreview(S, base);
       // too small for a stub: the preview shows the cut face along the line, the cut leaves the stub out with a note
       S.tooSmall = !sp; cap.flushTris = sp ? sp.tris : null; cap.flushLine = sp ? sp.line : null; cap.flushTop = sp ? sp.top : null;
       cap.flushSolid = stubTriangles(S, base);

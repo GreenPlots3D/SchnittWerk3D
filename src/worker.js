@@ -146,7 +146,7 @@ function cutJob(d) {
     regionLo = { T: TL, check };
     // On the original the strokes are already painted with their round edge (brushOnFine); the triangle lists of
     // the strokes belong to the working mesh
-    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), brushes: null });
+    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), brushes: null, preview: false });
     const opts = plan.caps.map((hc) => {
       let bi = 0, bd = Infinity;
       d.caps.forEach((c, i) => { const dd = Math.hypot(c.center[0] - hc.center[0], c.center[1] - hc.center[1], c.center[2] - hc.center[2]); if (dd < bd) { bd = dd; bi = i; } });
@@ -174,7 +174,7 @@ function cutJob(d) {
   if (kind === 'region' && regionLo && d.loInWorker) {
     // Working-mesh parts (without connectors) here instead of afterwards in the window
     say(tl('Schneide das Rechennetz …'));
-    try { const pl = R.planRegionCutSafe(regionLo.T, d.lab, d.line || {}); lrRegion = R.executeRegionCut(regionLo.check, regionLo.T, pl, pl.caps.map(() => ({ type: 'flat' })), null); } catch (e) { lrRegion = null; }
+    try { const pl = R.planRegionCutSafe(regionLo.T, d.lab, { ...(d.line || {}), preview: false }); lrRegion = R.executeRegionCut(regionLo.check, regionLo.T, pl, pl.caps.map(() => ({ type: 'flat' })), null); } catch (e) { lrRegion = null; }
   }
   regionLo = null;
   if (d.lo && (kind !== 'region' || lrRegion) && kind !== 'auto' && kind !== 'chop') {

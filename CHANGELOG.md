@@ -10,6 +10,8 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Points tool and neck finder: the markers are small dots of fixed screen size instead of growing with the model
 - Straight cut with a stub ("Gerade") along a line that climbs steeply, such as round the base of a beak: the stub no longer breaks through the visible surface of the rest beside the line (below the eyes) and no longer takes pieces of that surface with it. The stub stays below the old cut face and keeps the wall to the surface; where that leaves no stub, the note says so and the cut face follows the line
 - Straight cut with a stub along a path line: a line that climbs steeply and folds over itself seen along the stub direction (round the base of a beak) no longer drops the stub silently; the stub follows the outer rim of the line. If a stub cannot be formed at all, the note says so
+- Straight cut with a stub: the stub preview shows the stub as it will be cut (also where a steep line limits it), the cut face over the line is no longer drawn as a green strip beside a steep line, and the list of lines says before cutting when a line gets no stub and why (line almost flat, too steep, outline not possible)
+- Straight cut with a stub on large models: the limit for steep lines is only computed where it is needed, cutting the beak example takes about 11 s instead of 25 s
 - Desktop app: after loading a new model, opening the connector tool no longer throws an error in the console (indexes of the previous model's joint were kept)
 
 ### Added

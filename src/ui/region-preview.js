@@ -56,8 +56,11 @@ export function renderRegionPanel() {
     if (CONN_TYPES.includes(ty) && part.mesh && manualFor(cap)) { const co = capConn(ty, cap); const ps = capPins(part, cap, co); const nb = ps.filter((x) => x.bad).length; extra = ' · ' + (nb ? tl('{n} {what} selbst gesetzt, {bad} davon mit zu wenig Wand (rot)', { n: ps.length, what: connParams[ty].name, bad: nb }) : tl('{n} {what} selbst gesetzt', { n: ps.length, what: connParams[ty].name })); if (nb) d.classList.add('warn'); }
     else if (CONN_TYPES.includes(ty) && part.mesh) { const co = connOpts(ty); const n = capPins(part, cap, co).length; extra = ' · ' + (n ? tl('{k} von {n} {what} passen', { k: Math.min(n, co.count), n: co.count, what: connParams[ty].name }) : ty === 'magnet' ? tl('Fläche zu gewölbt oder zu klein für Magnete (brauchen eine ebene Auflage)') : tl('zu wenig Platz für {what}', { what: connParams[ty].name })); if (!n) d.classList.add('warn'); }
     if (ty === 'insert') { const io = insOpts(); extra += ' · ' + tl('Einsatz {d} mm tief, {a}°, Toleranz {t} mm', { d: fmt(io.depth), a: fmt(io.angle, 0), t: fmt(io.tol, 2) }); }
-    const flushTxt = !cap.flush || ty === 'insert' || (sunk && !stub) ? '' : cap.flush.plane && cap.flush.tooSmall ? ' · ' + tl('Stummel zu klein, bitte Größe erhöhen') : cap.flush.plane ? ' · ' + tl('Stummel {d} mm unter der Linie', { d: fmt(cap.flush.depth) }) + (cap.flush.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt(cap.flush.angle, 0) }) : '') + (cap.flush.tilted ? ', ' + tl('geneigt') : '') + (cap.flush.round ? ', ' + tl('rund') : '') + (cap.flush.size < 1 ? `, ${fmt(cap.flush.size * 100, 0)} %` : '') : ' · ' + tl('bündig mit der Fläche darunter');
-    d.textContent = tl('Fläche {a} cm² · Ø innen {d} mm', { a: fmt(pv.area / 100), d: fmt(pv.inscribedR * 2, 0) }) + (flushTxt || (cap.film || cap.dome ? ' · ' + tl('gewölbt') : '')) + (noPlug ? ' · ' + tl('zu dünn für einen Zapfen, bleibt flach') : '') + extra;
+    const flushTxt = !cap.flush || ty === 'insert' || (sunk && !stub) ? '' : cap.flush.plane && cap.flush.tooSmall ? ' · ' + (cap.flush.steep ? tl('kein Stummel: Linie zu steil, er würde neben der Linie durch die Oberfläche brechen') : tl('Stummel zu klein, bitte Größe erhöhen')) : cap.flush.plane ? ' · ' + tl('Stummel {d} mm unter der Linie', { d: fmt(cap.flush.depth) }) + (cap.flush.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt(cap.flush.angle, 0) }) : '') + (cap.flush.tilted ? ', ' + tl('geneigt') : '') + (cap.flush.round ? ', ' + tl('rund') : '') + (cap.flush.size < 1 ? `, ${fmt(cap.flush.size * 100, 0)} %` : '') : ' · ' + tl('bündig mit der Fläche darunter');
+    // Straight cut chosen, but this line gets no stub: say why before cutting
+    const noStubTxt = !cap.flush && ty !== 'insert' && cap.noStub ? ' · ' + tl('kein Stummel möglich, die Schnittfläche folgt der Linie') : !cap.flush && ty !== 'insert' && cap.flatNoStub ? ' · ' + tl('Linie fast eben, kein Stummel nötig') : '';
+    if (cap.noStub && !cap.flush && ty !== 'insert') d.classList.add('warn');
+    d.textContent = tl('Fläche {a} cm² · Ø innen {d} mm', { a: fmt(pv.area / 100), d: fmt(pv.inscribedR * 2, 0) }) + noStubTxt + (flushTxt || (cap.film || cap.dome ? ' · ' + tl('gewölbt') : '')) + (noPlug ? ' · ' + tl('zu dünn für einen Zapfen, bleibt flach') : '') + extra;
     if (noPlug || (sunk && stub && cap.flush.tooSmall)) d.classList.add('warn');
     li.append(t);
     if (plan.caps.length > 1) { // with several lines each one can be cut as an insert or flat
@@ -451,7 +454,9 @@ export function renderRegionPreview() {
     const cm = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0x2ee59d, transparent: true, opacity: placing ? 0.9 : 0.75, side: THREE.DoubleSide, depthWrite: false, depthTest: !placing }));
     cm.position.copy(off); cm.renderOrder = placing ? 12 : 8; cm.userData.capIdx = i; previewGroup.add(cm);
     // The stub body already shows the end face
-    if (!placing && cap.flush && cap.flush.sunk && cap.flushSolid) cm.visible = false;
+    // With a stub the cut face is the stub, not the cap over the line: on a steep line that cap can bulge out of
+    // the surface beside the line and showed there as a green strip that is never cut
+    if (!placing && cap.flush && cap.flush.sunk && (cap.flushSolid || !cap.flush.tooSmall)) cm.visible = false;
     const ty = capTypeAt(i);
     if (CONN_TYPES.includes(ty) && !JOINT_TYPES.includes(ty)) {
       const co = capConn(ty, cap);
