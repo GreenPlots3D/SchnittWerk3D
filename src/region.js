@@ -1709,7 +1709,9 @@ function planeSurface(P, intoA, o = {}) {
   return { u: fr.u, v: fr.v, w: fr.w, origin: c, coef: [z0, 0, 0, 0, 0, 0], rms: 0, D, eps: 0, depth, sunk: true, plane: true,
     margin: -Math.min(0.3, 0.05 * D), smooth: o.shape === 'smooth' ? Math.min(3, Math.max(0.5, 0.08 * D)) : 0,
     angle: Math.max(0, Math.min(30, o.angle || 0)), tilted: !!(o.tiltF || o.tiltS),
-    size: o.shape === 'rect' || o.shape === 'round' ? 1 : Math.max(10, Math.min(100, o.size || 100)) / 100, round: false,
+    // round and rectangle stubs given in mm ignore the percentage; with automatic size it still scales them (a
+    // percentage kept from older projects, shown only while it is not 100 %)
+    size: (o.shape === 'rect' || o.shape === 'round') && o.rectW > 0 && o.rectH > 0 ? 1 : Math.max(10, Math.min(100, o.size || 100)) / 100, round: false,
     hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true, shift: stubShift(fr, o),
     rect: o.shape === 'rect' || o.shape === 'round' ? stubRect(fr, o) : null };
 }
@@ -2079,30 +2081,48 @@ function stubPlace(S, solid, capPts) {
     const slack = S.at ? 0.7 * stubWall(S) / 2 : 0;
     const fits = (c, k = 1) => { const r = rectOutline(R, c, Math.max(0.1, w * k - slack), Math.max(0.1, h * k - slack)); if (!r) return false; const a0 = r.area(), x = r.intersect(inner), ok = x.area() >= 0.995 * a0; r.delete(); x.delete(); return ok; };
     const bisect = (ok, lo = 0, hi = 1) => { for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
-    // the place asked for (the place the preview showed, else the thickest spot plus the offset), and on the way
-    // back to the thickest spot the fitting place nearest to it: searched from the wanted end, so a hollow on the
-    // way (an earlier cut) does not send the stub back past it
+    // the place asked for: the place the preview showed, else the thickest spot plus the offset. Where it does not
+    // fit, the stub stays at the nearest place that does fit, measured from the place asked for (searched in rings
+    // round it, so it never jumps to the far side of a hollow such as an earlier cut)
     const goal = S.at ? S.at.c : S.shift ? [t.c[0] + S.shift[0], t.c[1] + S.shift[1]] : t.c;
-    const moved = goal !== t.c, at = (q) => [t.c[0] + q * (goal[0] - t.c[0]), t.c[1] + q * (goal[1] - t.c[1])];
-    const nearest = (ok) => { const n = 64; for (let i = n; i > 0; i--) if (ok((i - 1) / n)) return bisect(ok, (i - 1) / n, i / n); return -1; };
+    const near = (g, k, rings = true) => {
+      if (fits(g, k)) return g;
+      if (rings) for (let r0 = 0, r = 0.1; r <= 2 * S.D + 1; r0 = r, r *= 1.15) {
+        const n = Math.max(16, Math.min(48, Math.ceil((2 * Math.PI * r) / 0.25)));
+        for (let i = 0; i < n; i++) {
+          const a = (2 * Math.PI * i) / n, d = [Math.cos(a), Math.sin(a)], pt = (x) => [g[0] + x * d[0], g[1] + x * d[1]];
+          if (!fits(pt(r), k)) continue;
+          let lo = r0, hi = r; for (let it = 0; it < 10; it++) { const m = (lo + hi) / 2; if (fits(pt(m), k)) hi = m; else lo = m; }
+          return pt(hi);
+        }
+      }
+      // asked for far outside the line: the nearest fitting place on the way back to the thickest spot
+      const at = (q) => [t.c[0] + q * (g[0] - t.c[0]), t.c[1] + q * (g[1] - t.c[1])];
+      for (let i = 64; i > 0; i--) if (fits(at((i - 1) / 64), k)) { let lo = (i - 1) / 64, hi = i / 64; for (let it = 0; it < 12; it++) { const m = (lo + hi) / 2; if (fits(at(m), k)) lo = m; else hi = m; } return at(lo); }
+      return null;
+    };
     let c = goal;
     if (S.at) { S.shiftLimited = !!S.at.sl; S.rectLimited = !!S.at.rl; }
     if (!fits(c)) {
-      const q = moved ? nearest((m) => fits(at(m))) : -1;
+      const q = near(goal, 1);
       // (a stub that was not moved only drifts by what lies between the working mesh and the original: no note)
-      if (q >= 0) { c = at(q); if (S.shift) S.shiftLimited = true; }
+      if (q) { c = q; if (S.shift) S.shiftLimited = true; }
       else {
-        // no room for this size here: smaller about the middle (at the offset place, else at the thickest spot)
-        if (!fits(c, 0.02) && moved) { const q2 = nearest((m) => fits(at(m), 0.02)); c = at(Math.max(0, q2)); if (S.shift) S.shiftLimited = true; }
-        const k = bisect((m) => fits(c, m));
+        // no room for this size: the largest size that fits on the way back to the thickest spot, nearest to the
+        // place asked for
+        let k = 0, q2 = null;
+        for (let k1 = 0.9; k1 > 0.05 && !q2; k1 -= 0.1) { q2 = near(goal, k1, false); if (q2) k = k1; }
+        if (q2) { if (q2 !== goal) { c = q2; if (S.shift) S.shiftLimited = true; } k = bisect((m) => fits(c, m), k, Math.min(1, k + 0.1)); }
         w *= k; h *= k; S.rectLimited = true;
       }
     }
+    // where a stub of this size may sit (its middle area shown while dragging)
+    const allowed = inner.toPolygons();
     if (w * h < 1) { inner.delete(); return null; }
     const r = rectOutline(R, c, w, h);
     if (!r) { inner.delete(); return null; }
     best = r.intersect(inner); r.delete(); inner.delete();
-    S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0), oval: !!R.oval };
+    S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0), oval: !!R.oval, allowed, t0: t.c };
     if (best.area() < 1) { best.delete(); return null; }
     return stubMainPiece(best);
   }
