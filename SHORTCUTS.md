@@ -23,6 +23,7 @@ All keyboard shortcuts and mouse gestures of SchnittWerk 3D, plus the small tric
 | <kbd>Del</kbd> | Remove the selected part. <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings it back |
 | <kbd>Esc</kbd> | Discard the selection, lasso or path |
 | <kbd>Enter</kbd> | Close the line (lasso, path), run the cut, apply connectors |
+| <kbd>F11</kbd> | Desktop app: full screen on and off. <kbd>Esc</kbd> leaves full screen, the header then shows "Exit full screen" and a close button |
 
 <kbd>Ctrl</kbd> + <kbd>Z</kbd> also works while a slider has focus. In a text field, the field's own undo applies. On a Mac, <kbd>Cmd</kbd> stands for <kbd>Ctrl</kbd>.
 
@@ -67,6 +68,7 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 - The "Reach" slider only affects future clicks. What is already marked stays unchanged.
 - <kbd>Esc</kbd> clears the selection, <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings it back.
 - **Trick:** select roughly with the magic wand first, then refine with the brush.
+- **Convert to path:** mark everything first, then press this button. Every separation line becomes a path, and the "Smoothing" slider softens the line while sharp corners stay. Drag points, click on the line to insert one, <kbd>Alt</kbd> + click deletes. A click on another line edits that one.
 
 ### Brush (key B)
 
@@ -98,7 +100,7 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 
 - **Neck** <kbd>N</kbd>: click on a neck, arm or foot. The program finds the narrowest spot and suggests cuts.
 - **Plane** <kbd>E</kbd>: a straight cut along X, Y or Z, freely movable and tiltable.
-- **Contour** <kbd>K</kbd>: set and drag points in the drawing area, right-click deletes a point. A click on the first point closes the contour. An open line is extended at both ends. The grid (mm) helps with precise drawing.
+- **Contour** <kbd>K</kbd>: set and drag points in the drawing area, right-click deletes a point. A click on the first point closes the contour. An open line is extended at both ends. The grid (mm) helps with precise drawing, with steps down to 0.1 mm. The mouse wheel zooms towards the pointer, the middle mouse button (or the right one away from a point) pans the drawing. **Limit cut depth** (closed contour): cuts only a set depth instead of through the whole model, e.g. a sleeve fused to a jacket; two handles in the 3D view set start and end.
 
 ### Connectors (key V)
 
@@ -112,6 +114,7 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 - Dragging selected parts moves them on the plate, <kbd>Del</kbd> removes them.
 - Rename: double-click the name in the parts list, <kbd>Enter</kbd> confirms, <kbd>Esc</kbd> cancels.
 - <kbd>Ctrl</kbd> + drag moves a part by hand, in every tool except Parts and Connectors. <kbd>Ctrl</kbd> + double-click puts it back in place, as do the arrow in the parts list and "All back".
+- Pull a single part out at its round handle. After a cut only the new part moves out. "Together" puts all parts back in place for comparing, "Apart" moves them out again.
 
 ### Paint (key F)
 
@@ -123,3 +126,9 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 
 - Rotate a part, lay a face down or flatten the underside.
 - "Lay all parts in their best pose" puts every part in its best print position. <kbd>Ctrl</kbd> + <kbd>Z</kbd> undoes it in one step.
+
+### Editing a cut afterwards
+
+- After the cut the "Edit cut" card stays open. Cut kind, stub (length, wall angle, size, tilt, shape) and insert depth can still be changed, and both parts are cut again. "Done" or the next editing step fixes the cut.
+- With the stub shapes "round" and "Rectangle with rounded corners" you move, resize and rotate the stub with handles directly in the view. While dragging, the green area shows where the stub fits.
+- While the stub settings are open the model turns glassy, so you can see the stub inside. The stub of a straight cut can be moved sideways and up or down, "Centre" puts it back.
