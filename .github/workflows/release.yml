@@ -1,15 +1,16 @@
 # Builds the Windows installer and creates a DRAFT release with the installer, its SHA-256 checksum and the notes
-# from .github/release-notes/<tag>.md. Started by a version tag (v1.2.3 or v1.2.3-beta.1) or by hand ("Run workflow"
-# in the Actions tab), which uses the version in package.json; the tag is then created when the draft is published.
-# Three stages, each with only the rights it needs:
+# from .github/release-notes/<tag>.md. Started by hand ("Run workflow" in the Actions tab) for the version in
+# package.json; the tag is created when the draft is published. Publishing must not start another build, so the
+# workflow has no tag trigger.
+# Four stages, each with only the rights it needs:
+# 0. preflight: stops at once if the version already has a release, a draft or a tag, or its notes are missing
 # 1. checks: all checks from checks.yml (privacy, dependencies, regression, user interface); read-only
 # 2. build: installer and checksum, only after every check passed; read-only, no access to releases
-# 3. publish: creates the draft from the build output; the only job with write access, runs no project code
+# 3. publish: checks again for an existing release, then creates the draft from the build output; runs no project code
+# Runs never overlap (concurrency group "release"): a second start waits and then stops in preflight.
 name: Release draft
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions: {}
@@ -19,7 +20,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Write access only because draft releases are invisible to a read-only token; this job only reads.
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            package.json
+            .github/release-notes
+            .github/release-guard.sh
+          sparse-checkout-cone-mode: false
+      - name: Version from package.json, release notes must exist
+        id: version
+        run: |
+          v=$(jq -r .version package.json)
+          if [ ! -f ".github/release-notes/v$v.md" ]; then
+            echo "::error::Missing .github/release-notes/v$v.md. Add the release notes for this version first."; exit 1
+          fi
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - name: No release, draft or tag for this version yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: bash .github/release-guard.sh
   checks:
+    needs: preflight
     permissions:
       contents: read
     uses: ./.github/workflows/checks.yml
@@ -27,13 +59,11 @@ jobs:
       PRIVATE_PATTERNS: ${{ secrets.PRIVATE_PATTERNS }}
 
   build:
-    needs: checks
+    needs: [preflight, checks]
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
       contents: read
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,17 +72,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Version from package.json, must match a pushed tag; release notes must exist
-        id: version
-        shell: pwsh
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          $v = (Get-Content package.json | ConvertFrom-Json).version
-          if ($env:REF_TYPE -eq 'tag' -and "v$v" -ne $env:REF_NAME) { throw "Tag $env:REF_NAME does not match package.json version $v" }
-          if (-not (Test-Path ".github/release-notes/v$v.md")) { throw "Missing .github/release-notes/v$v.md" }
-          "tag=v$v" >> $env:GITHUB_OUTPUT
       - run: npm ci
       - name: Build installer
         run: npm run dist
@@ -62,7 +81,7 @@ jobs:
       - name: Checksum and release notes
         shell: pwsh
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           New-Item -ItemType Directory out | Out-Null
           $exe = Get-ChildItem release -Filter 'Schnittwerk-3D-Setup-*.exe' | Select-Object -First 1
@@ -80,7 +99,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [preflight, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
@@ -94,11 +113,23 @@ jobs:
       - name: Verify checksum
         working-directory: out
         run: sha256sum -c ./*.sha256
+      - name: No release, draft or tag for this version yet
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          # Same check as in preflight, repeated right before creating the draft. This job has no checkout, so it
+          # does not run the script from the repository.
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then echo "::error::Tag $TAG already exists."; exit 1; fi
+          found=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .name")
+          if [ -n "$found" ]; then echo "::error::A release or draft for $TAG already exists: $found"; exit 1; fi
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.preflight.outputs.tag }}
           TARGET: ${{ github.sha }}
         run: |
           exe=$(ls out/Schnittwerk-3D-Setup-*.exe)

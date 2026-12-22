@@ -4,6 +4,9 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Release workflow: started only by hand. Publishing a draft no longer starts a second build (the tag push did, which left a duplicate draft). A run stops at once with a clear message when the version already has a release, a draft or a tag, and checks again right before creating the draft
+
 ## [0.1.0-beta.2] - 2026-12-21
 
 ### Security
