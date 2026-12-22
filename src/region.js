@@ -1871,8 +1871,17 @@ function refineTool(M, minLen, frac) {
 // outline. The top is lifted a little above the cap, so the stub overlaps the selected part instead of touching
 // it face to face (coincident faces leave slivers in booleans).
 const UNDER_CAP_LIFT = 0.3;
+const NO_ROOM = { empty: true }; // no place below the cap is low enough for a stub
+// Highest the stub may reach above the lowest point of the line: twice its length below it (at least 1 mm).
+// Where the cap lies higher (a line climbing steeply) the stub is left out and the cut face follows the line, so
+// the stub stays short and sturdy instead of a tall thin fin. It is left out there rather than cut flat: rest
+// material above a flat top would hold the stub in its pocket.
+const stubRise = (S) => Math.max(1, 2 * (S.depth || 0));
+// Grid step for the space below the cap: fine enough for small models as well (scales with the size of the line)
+const underCapStep = (S) => Math.max(0.02, Math.min(0.5, stubWall(S) / 2, (S.D || 50) / 80));
 function underCapSolid(S, capPts, base, step) {
   const { u, v, w, origin: c } = S;
+  const zMax = S.coef[0] + Math.max(0, S.hMin) + stubRise(S);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const poly of base) for (const q of poly) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
   if (!(x1 > x0 && y1 > y0)) return null;
@@ -1897,8 +1906,8 @@ function underCapSolid(S, capPts, base, step) {
   }
   // grid points the cap does not cover (outside the line) allow nothing
   let any = false;
-  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + UNDER_CAP_LIFT); any = true; } }
-  if (!any) return null;
+  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { if (H[k] > zMax) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + UNDER_CAP_LIFT); any = true; } } }
+  if (!any) return NO_ROOM;
   const N = (nx + 1) * (ny + 1), pos = new Float32Array(N * 6), tri = [];
   const put = (k, x, y, z) => { const p = add(add(add(c, mul(u, x)), mul(v, y)), mul(w, z)); pos[k * 3] = p[0]; pos[k * 3 + 1] = p[1]; pos[k * 3 + 2] = p[2]; };
   for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, zb); }
@@ -1916,7 +1925,7 @@ function underCapSolid(S, capPts, base, step) {
     const m = manifoldFromMesh({ pos, tri: Uint32Array.from(tri) });
     if (m.isEmpty() || !(m.volume() > 0)) { m.delete(); return null; }
     // the flat grid has far more triangles than its shape needs; fewer keep the booleans with it fast
-    const r = m.simplify(Math.min(0.1, step / 4)); m.delete();
+    const r = m.simplify(step / 5); m.delete();
     return r;
   } catch (e) { return null; }
 }
@@ -1938,12 +1947,12 @@ function stubFootprint(S, body, C, U, inv, wall, base) {
 }
 // The allowed stub outline (cross-section in the stub frame), null if nothing needs limiting, or { empty: true }
 function stubFootprintOutline(S, body, C, U, inv, wall, base) {
-  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
+  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = Math.min(z0 + Math.max(0, S.hMax), zLine + stubRise(S)) + UNDER_CAP_LIFT + 0.5;
   if (zTop - zLine < 0.3) return null;
   const bc = body.intersect(C), loc = bc.transform(inv); bc.delete();
   const uLoc = U.transform(inv);
   const b0 = W.CrossSection.ofPolygons(base, 'NonZero'), clip = b0.offset(wall + 1, 'Round', 2, 12);
-  const n = Math.max(2, Math.min(48, Math.ceil((zTop - zLine) / 0.5)));
+  const dz = Math.max(0.02, Math.min(0.5, (S.D || 50) / 80)), n = Math.max(2, Math.min(64, Math.ceil((zTop - zLine) / dz)));
   const parts = [];
   for (let k = 0; k <= n; k++) {
     const z = zLine + ((zTop - zLine) * k) / n;
@@ -1962,7 +1971,7 @@ function stubFootprintOutline(S, body, C, U, inv, wall, base) {
   let best = null; for (const p of ok.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
   ok.delete();
   if (!best || best.area() < 1) { if (best) best.delete(); return { empty: true }; }
-  const thin = best.simplify(0.1); best.delete();
+  const thin = best.simplify(Math.min(0.1, (S.D || 50) / 400)); best.delete();
   return thin;
 }
 // The same limit for the preview, computed on the working mesh around the stub column: the stub outline the cut
@@ -1971,7 +1980,8 @@ function previewStubBase(S, T0, capPts, base) {
   const C = stubSolid(S, 0, null, true); if (!C) return base;
   let near = null, U = null;
   try {
-    U = underCapSolid(S, capPts, base, Math.min(0.5, stubWall(S) / 2));
+    U = underCapSolid(S, capPts, base, underCapStep(S));
+    if (U === NO_ROOM) { U = null; return null; }
     if (!U) return base;
     const bb = C.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
     const ref = { pos: T0.pos, tri: T0.tri }, cb = clipToBox(T0.pos, T0.tri, box, ref);
@@ -2023,7 +2033,8 @@ function planeSplit(A, B, S, capPts, tol, body) {
   if (!P1) { uK.delete(); drop(); C.delete(); if (Ps) Ps.delete(); return null; }
   // Stub and pocket stay below the cap and keep the wall to the surface of the rest also above the lowest point
   // of the line (see underCapSolid, stubFootprint)
-  const U = underCapSolid(S, capPts, base, Math.min(0.5, wall / 2));
+  const U = underCapSolid(S, capPts, base, underCapStep(S));
+  if (U === NO_ROOM) { uK.delete(); drop(); C.delete(); P1.delete(); if (Ps) Ps.delete(); S.steep = true; return null; }
   if (U) {
     const Q = stubFootprint(S, body, C, U, inv, wall, base);
     if (Q && Q.empty) { U.delete(); uK.delete(); drop(); C.delete(); P1.delete(); if (Ps) Ps.delete(); S.steep = true; return null; }
