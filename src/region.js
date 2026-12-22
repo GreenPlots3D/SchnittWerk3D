@@ -1713,6 +1713,21 @@ function planeSurface(P, intoA, o = {}) {
     hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true, shift: stubShift(fr, o),
     rect: o.shape === 'rect' ? stubRect(fr, o) : null };
 }
+// The rectangle the preview showed (world centre, main direction and size), in the frame of this stub: the cut
+// places it there instead of working the place out again on the original, where it would come out slightly
+// different
+function stubAtFor(S, list) {
+  let best = null, bd = Infinity;
+  for (const a of list) {
+    if (!a || !a.p) continue;
+    const d = sub(a.p, S.origin), off = Math.abs(dot(d, S.w)), r = Math.hypot(dot(d, S.u), dot(d, S.v));
+    if (r < 1.5 * S.D && off < S.D && r + off < bd) { bd = r + off; best = a; }
+  }
+  if (!best) return null;
+  const d = sub(best.p, S.origin), ax = [dot(best.ax, S.u), dot(best.ax, S.v)], l = Math.hypot(ax[0], ax[1]);
+  if (l < 0.5) return null;
+  return { c: [dot(d, S.u), dot(d, S.v)], ax: [ax[0] / l, ax[1] / l], w: best.w, h: best.h, sl: best.sl, rl: best.rl };
+}
 // Rounded rectangle stub from the settings: width along the main direction of the cross-section, height across
 // it, turned by rot degrees; 0 = automatic size (the largest such rectangle that fits)
 function stubRect(fr, o) {
@@ -2048,18 +2063,29 @@ function stubPlace(S, solid, capPts) {
     // where it would leave the allowed area; too large for its place, it is made smaller about its middle
     const t = thickestSpot(best);
     if (!t) { best.delete(); inner.delete(); return null; }
-    const R = { ...S.rect, ax: mainAxis(best) }, fit = R.w > 0 && R.h > 0 ? null : rectFit(R, best, t);
+    const R = { ...S.rect, ax: S.at ? S.at.ax : mainAxis(best) }, fit = S.at || (R.w > 0 && R.h > 0) ? null : rectFit(R, best, t);
     best.delete();
-    let w = R.w > 0 ? R.w : fit[0] * S.size, h = R.h > 0 ? R.h : fit[1] * S.size;
-    const fits = (c, k = 1) => { const r = rectOutline(R, c, w * k, h * k); if (!r) return false; const a0 = r.area(), x = r.intersect(inner), ok = x.area() >= 0.995 * a0; r.delete(); x.delete(); return ok; };
-    const bisect = (ok) => { let lo = 0, hi = 1; for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
-    const at = (q) => (S.shift ? [t.c[0] + q * S.shift[0], t.c[1] + q * S.shift[1]] : t.c);
-    let c = at(1);
+    let w = S.at ? S.at.w : R.w > 0 ? R.w : fit[0] * S.size, h = S.at ? S.at.h : R.h > 0 ? R.h : fit[1] * S.size;
+    // the preview's place was found on the working mesh: on the original it may run into the wall by a little,
+    // up to a third of the wall, rather than move or shrink away from what the preview showed
+    const slack = S.at ? 0.7 * stubWall(S) / 2 : 0;
+    const fits = (c, k = 1) => { const r = rectOutline(R, c, Math.max(0.1, w * k - slack), Math.max(0.1, h * k - slack)); if (!r) return false; const a0 = r.area(), x = r.intersect(inner), ok = x.area() >= 0.995 * a0; r.delete(); x.delete(); return ok; };
+    const bisect = (ok, lo = 0, hi = 1) => { for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
+    // the place asked for (the place the preview showed, else the thickest spot plus the offset), and on the way
+    // back to the thickest spot the fitting place nearest to it: searched from the wanted end, so a hollow on the
+    // way (an earlier cut) does not send the stub back past it
+    const goal = S.at ? S.at.c : S.shift ? [t.c[0] + S.shift[0], t.c[1] + S.shift[1]] : t.c;
+    const moved = goal !== t.c, at = (q) => [t.c[0] + q * (goal[0] - t.c[0]), t.c[1] + q * (goal[1] - t.c[1])];
+    const nearest = (ok) => { const n = 64; for (let i = n; i > 0; i--) if (ok((i - 1) / n)) return bisect(ok, (i - 1) / n, i / n); return -1; };
+    let c = goal;
+    if (S.at) { S.shiftLimited = !!S.at.sl; S.rectLimited = !!S.at.rl; }
     if (!fits(c)) {
-      if (S.shift && fits(at(0))) { const q = bisect((m) => fits(at(m))); c = at(q); S.shiftLimited = true; }
+      const q = moved ? nearest((m) => fits(at(m))) : -1;
+      // (a stub that was not moved only drifts by what lies between the working mesh and the original: no note)
+      if (q >= 0) { c = at(q); if (S.shift) S.shiftLimited = true; }
       else {
         // no room for this size here: smaller about the middle (at the offset place, else at the thickest spot)
-        if (!fits(c, 0.02) && S.shift) { const q = bisect((m) => fits(at(m), 0.02)); c = at(q); S.shiftLimited = true; }
+        if (!fits(c, 0.02) && moved) { const q2 = nearest((m) => fits(at(m), 0.02)); c = at(Math.max(0, q2)); if (S.shift) S.shiftLimited = true; }
         const k = bisect((m) => fits(c, m));
         w *= k; h *= k; S.rectLimited = true;
       }
@@ -2180,6 +2206,7 @@ function attachSupport(T0, plan, opts = {}) {
     const S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
     cap.noStub = !S && opts.face === 'plane'; cap.flatNoStub = false;
     if (!S) continue;
+    if (S.rect && opts.stubAt) S.at = stubAtFor(S, opts.stubAt);
     // An almost flat line with no depth needs no stub (it would only be a ragged recess a fraction of a millimetre
     // deep): the cut face follows the line there
     if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) { cap.flatNoStub = true; continue; }
