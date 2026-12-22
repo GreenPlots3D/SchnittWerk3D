@@ -32,6 +32,7 @@ export function brushDown(e) {
   if (!reg.sel) reg.sel = new Uint8Array(part.topo.nT);
   // During a stroke keep painting on what is displayed (snapped magic wand selection), not on the raw selection
   brush.view = reg.lab && reg.lab.length === part.topo.nT ? Uint8Array.from(reg.lab) : Uint8Array.from(reg.sel);
+  brush.lastP = null; brush.prevXY = [e.clientX, e.clientY];
   paintAt(hit);
 }
 function paintAt(hit) {
@@ -43,7 +44,7 @@ function paintAt(hit) {
   // (surface path > 1.6 x radius) do not count, so the brush does not jump onto neighbouring parts.
   const GK = 1.6;
   const gd = R.brushGeodesic(T, hit.faceIndex, P, (r + soft * 2) * GK);
-  brush.stamps.push(P);
+  brush.stamps.push(P); brush.lastP = P;
   const bv = brush.view;
   if (hit.faceIndex >= 0 && !brush.faces.has(hit.faceIndex)) { brush.faces.add(hit.faceIndex); bv[hit.faceIndex] = brush.op === 'sub' ? 0 : 1; }
   for (let i = 0; i < gd.length; i += 2) {
@@ -59,7 +60,21 @@ function paintAt(hit) {
   reg.lab = bv; reg.plan = null;
   if (!brush.raf) brush.raf = requestAnimationFrame(() => { brush.raf = 0; updatePlanePreview(); });
 }
-export function brushMove(e) { brush.last = e; paintAt(hitAt(e)); }
+// Pointer events arrive only every few pixels: in between, the stroke is filled with brush points at a fraction
+// of the brush size (and of the triangle size), so a fast stroke stays one closed band instead of a dotted line
+export function brushMove(e) {
+  brush.last = e;
+  const hit = hitAt(e), prev = brush.prevXY;
+  brush.prevXY = [e.clientX, e.clientY];
+  if (hit && prev && brush.lastP && hit.object.userData.index === brush.part) {
+    const part = state.parts[brush.part], T = part.topo, off = part.mesh.position;
+    const step = Math.max(0.5 * Math.min(brush.r, T.refLen), 0.1 * T.refLen);
+    const P = [hit.point.x - off.x, hit.point.y - off.y, hit.point.z - off.z], L = brush.lastP;
+    const n = Math.min(400, Math.ceil(Math.hypot(P[0] - L[0], P[1] - L[1], P[2] - L[2]) / step) - 1);
+    for (let i = 1; i <= n; i++) { const t = i / (n + 1); paintAt(hitAt({ clientX: prev[0] + (e.clientX - prev[0]) * t, clientY: prev[1] + (e.clientY - prev[1]) * t })); }
+  }
+  paintAt(hit);
+}
 // Circle cursor on the surface: shows exactly how large the brush is
 export const brushCursor = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false, side: THREE.DoubleSide }));
 let cursorRaf = 0, cursorEv = null;
@@ -85,7 +100,7 @@ export function brushUp() {
   if (brush.faces.size) { if (brush.snap && !restoring) { state.history.push(brush.snap); state.redo = []; trimHistory(); updateUndoButtons(); } // keep the stroke field (only vertices with a value), so the edge stays just as round after releasing
     const bf = brush.field, vs = [], vals = []; for (let v = 0; v < bf.length; v++) if (bf[v] > 0) { vs.push(v); vals.push(bf[v]); }
     reg.ops.push({ kind: 'brush', faces: [...brush.faces], op: brush.op, stamps: brush.stamps, r: brush.r, fv: Int32Array.from(vs), fval: Float32Array.from(vals) }); }
-  brush.snap = null; brush.field = null; brush.view = null;
+  brush.snap = null; brush.field = null; brush.view = null; brush.lastP = null; brush.prevXY = null;
   recomputeRegion();
 }
 

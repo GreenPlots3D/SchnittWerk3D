@@ -1069,6 +1069,7 @@ export default {
   "Hintergrund-Berechnung ist hier nicht verfügbar.": "Background calculation is not available here.",
   "Fehler bei der Berechnung im Hintergrund": "Error in the background calculation",
   "Trenne die Dreiecke entlang des Pfads …": "Separating the triangles along the path …",
+  "Teile die Dreiecke am Pinselrand …": "Splitting the triangles along the brush edge …",
   "Lege die Trennlinie im Original in die Kehle …": "Placing the separation line into the crease on the original …",
   "Lege die Lasso-Linie ins Original …": "Placing the lasso line on the original …",
   "Lege den Pinselrand im Original in die Kehle …": "Placing the brush edge into the crease on the original …",

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import * as C from '../core.js';
 import * as R from '../region.js';
 import { $, fmt, state, lassoLike } from './context.js';
-import { getRegionWorker, reg, regionWorkerCall } from './region-tool.js';
+import { applyOps, getRegionWorker, reg, regionWorkerCall, wandOpsKey } from './region-tool.js';
 import { JOINT_TYPES } from './joint-tool.js';
 import { capConn, CONN_TYPES, connOpts, connParams, capTypeAt, isPegLike, manualFor, placing, updatePlaceBox } from './connectors.js';
 import { pushEdit } from './history.js';
@@ -166,14 +166,18 @@ export function capPins(part, cap, co) {
   return ok;
 }
 
-function selectionField(T) {
+// Display field per vertex (0..1) of the selection. With base, only that label (the brush strokes are drawn
+// exactly on top, see exactBrush).
+function selectionField(T, base = null) {
+  const L = base || reg.lab;
   const nV = T.pos.length / 3, sum = new Float32Array(nV), tot = new Float32Array(nV);
-  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (reg.lab[f]) sum[v] += a; } }
+  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (L[f]) sum[v] += a; } }
   let w = new Float32Array(nV); for (let v = 0; v < nV; v++) w[v] = tot[v] ? sum[v] / tot[v] : 0;
   // average once, only at the boundary
   const acc = new Float32Array(nV), cnt = new Float32Array(nV);
   for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; const m = (w[a] + w[b] + w[c]) / 3; acc[a] += m; acc[b] += m; acc[c] += m; cnt[a]++; cnt[b]++; cnt[c]++; }
   for (let v = 0; v < nV; v++) if (w[v] > 0 && w[v] < 1 && cnt[v]) w[v] = 0.5 * w[v] + 0.5 * acc[v] / cnt[v];
+  if (base) return w;
   // Painted strokes: their real brush field instead of triangle averaging (also after releasing)
   let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
   const exact = true;
@@ -219,6 +223,72 @@ function selectionField(T) {
     }
   }
   return w;
+}
+// Brush strokes with their exact round edge: the triangles under the strokes are split along the edge (on a copy,
+// only for the display), so the coloured area and the line end where the brush really painted, also when the
+// brush is smaller than the triangles of the working mesh. Below the strokes lies what the magic wand selected
+// (snapped as when cutting). Returns null where that is not known (lasso or earlier strokes below), then the
+// triangle display applies.
+const objIds = new WeakMap(); let objNext = 1;
+const objId = (o) => { if (!o) return 0; let i = objIds.get(o); if (!i) { i = objNext++; objIds.set(o, i); } return i; };
+let exactCache = null;
+function exactBase(T, lastOther) {
+  if (lastOther < 0) return exactBase.zero && exactBase.zero.length === T.nT ? exactBase.zero : (exactBase.zero = new Uint8Array(T.nT));
+  for (let i = 0; i <= lastOther; i++) if (reg.ops[i].kind !== 'wand' && reg.ops[i].kind !== 'part') return null;
+  const key = wandOpsKey(T);
+  if (reg.wandBase && reg.wandBase.key === key && reg.wandBase.lab.length === T.nT) return reg.wandBase.lab;
+  if (!(exactBase.raw && exactBase.raw.key === key)) exactBase.raw = { key, lab: applyOps(T, true) };
+  return exactBase.raw.lab;
+}
+function exactInputs(T) {
+  let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
+  const ops = reg.ops.filter((o, i) => o.kind === 'brush' && i > lastOther && o.stamps && o.stamps.length && o.r > 0);
+  const strokes = ops.map((o) => ({ stamps: o.stamps, r: o.r, op: o.op, faces: o.faces }));
+  if (brush.active && brush.part === reg.partIdx && brush.stamps && brush.stamps.length) strokes.push({ stamps: brush.stamps, r: brush.r, op: brush.op, faces: brush.faces });
+  if (!strokes.length || ops.length !== reg.ops.filter((o) => o.kind === 'brush').length) return null;
+  const base = exactBase(T, lastOther); if (!base) return null;
+  return { strokes, base };
+}
+function exactBrush(part, T, w, { strokes, base }) {
+  const key = T.uid + '|' + objId(base) + '|' + strokes.map((s) => objId(s.stamps) + ':' + s.stamps.length + ':' + s.r + ':' + s.op).join(',') + '|' + (part.hi ? 1 : 0);
+  if (exactCache && exactCache.key === key) return exactCache.res;
+  const zone = R.faceRing(T, strokes.map((s) => s.faces));
+  const reach = 3 * (T.refLen || 0.5);
+  const fs = strokes.map((s) => ({ f: R.strokeField(s.stamps, s.r, reach + s.r), sub: s.op === 'sub', mask: null }));
+  const rMin = Math.min(...strokes.map((s) => s.r)), h = Math.max(T.refLen / 8, Math.min(rMin * 0.4, T.refLen));
+  const vn = topoNormals(T);
+  const sp = R.splitAlongStrokes(T, zone, fs, { h, normals: vn, maxTris: 1.5e6 });
+  const lab = R.strokeLabels(sp, base, fs), n = sp.parent.length, nV0 = sp.nV0, tri = sp.tri;
+  // Neighbours outside the zone keep what the triangle display shows
+  for (let i = 0; i < n; i++) if (!sp.inZone[i]) { const f = sp.parent[i]; lab[i] = (w[T.tri[f * 3]] + w[T.tri[f * 3 + 1]] + w[T.tri[f * 3 + 2]]) / 3 >= 0.5 ? 1 : 0; }
+  const P = (v, k) => (v < nV0 ? T.pos[v * 3 + k] : sp.newPos[(v - nV0) * 3 + k]), N = (v, k) => (v < nV0 ? vn[v * 3 + k] : sp.newNrm[(v - nV0) * 3 + k]);
+  // coloured area: the selected triangles of the zone
+  const lift0 = part.hi ? T.refLen * 0.3 : 0, used = new Map(), pos = [], nrm = [], idx = [];
+  for (let i = 0; i < n; i++) {
+    if (!sp.inZone[i] || !lab[i]) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = tri[i * 3 + k]; let j = used.get(v);
+      if (j === undefined) { j = pos.length / 3; used.set(v, j); for (let c = 0; c < 3; c++) { pos.push(P(v, c) + N(v, c) * lift0); nrm.push(N(v, c)); } }
+      idx.push(j);
+    }
+  }
+  let mesh = null;
+  if (idx.length) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3)); g.setIndex(idx);
+    mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
+  }
+  if (exactCache && exactCache.res.mesh) exactCache.res.mesh.geometry.dispose();
+  // line: every edge between a selected and an unselected triangle, as far as one of them lies in the zone
+  const lift = part.hi ? T.refLen * 0.35 : T.refLen * 0.05, side = new Map(), line = [];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) {
+    const a = tri[i * 3 + k], b = tri[i * 3 + (k + 1) % 3], ek = a < b ? a * 67108864 + b : b * 67108864 + a;
+    const o = side.get(ek);
+    if (o === undefined) { side.set(ek, i); continue; }
+    if (lab[o] !== lab[i] && (sp.inZone[o] || sp.inZone[i])) for (const v of [a, b]) for (let c = 0; c < 3; c++) line.push(P(v, c) + N(v, c) * lift);
+  }
+  const res = { zone, mesh, line: Float32Array.from(line) };
+  exactCache = { key, res };
+  return res;
 }
 export let activeOverlay = null;
 function regionOverlay(part, T) {
@@ -294,11 +364,18 @@ export function renderRegionPreview() {
     pm.position.copy(off); previewGroup.add(pm);
   }
   const ov = regionOverlay(part, T);
-  const w = selectionField(T);
+  const exIn = !pm && !window.__noExactBrush ? exactInputs(T) : null;
+  let w = selectionField(T, exIn ? exIn.base : null), ex = null;
+  if (exIn) { try { ex = exactBrush(part, T, w, exIn); } catch (e) { console.warn('exact brush preview failed', e); ex = null; w = selectionField(T); } }
+  if (ex && ex.mesh) {
+    ex.mesh.material = new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+    ex.mesh.position.copy(off); previewGroup.add(ex.mesh);
+  }
   const nV = w.length, col = ov.col.array, idx = ov.idx.array;
   for (let v = 0; v < nV; v++) col[v * 4 + 3] = Math.round(Math.min(1, Math.max(0, w[v])) * 255);
   let n = 0;
-  for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
+  const skip = ex ? ex.zone : null;
+  for (let f = 0; f < T.nT; f++) { if (skip && skip[f]) continue; const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
   ov.col.needsUpdate = true;
   ov.idx.clearUpdateRanges(); ov.idx.addUpdateRange(0, Math.max(1, n)); ov.idx.needsUpdate = true;
   ov.g.setDrawRange(0, n);
@@ -308,8 +385,9 @@ export function renderRegionPreview() {
   const hasBrush = reg.ops.some((o) => o.kind === 'brush');
   if (hasBrush) {
     // With the brush: show the line where the round edge really lies (across the triangles)
-    const vn = topoNormals(T), seg = R.isoSegments(T, w), arr = new Float32Array(seg.length * 3);
+    const vn = topoNormals(T), seg = R.isoSegments(T, w, 0.5, skip), nx = ex ? ex.line.length : 0, arr = new Float32Array(seg.length * 3 + nx);
     seg.forEach((p, i) => { const a = p[3], b = p[4]; for (let k = 0; k < 3; k++) arr[i * 3 + k] = p[k] + (vn[a * 3 + k] + vn[b * 3 + k]) * 0.5 * lift; });
+    if (nx) arr.set(ex.line, seg.length * 3);
     const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const l = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff })); l.position.copy(off); l.renderOrder = 9; previewGroup.add(l);
   } else if (pathOnly()) {

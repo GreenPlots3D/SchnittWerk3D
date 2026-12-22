@@ -413,6 +413,8 @@ async function regionPlanBg(part, T, sel, sub, popt) {
   }
   return R.regionPipeline(T, sel, sub, popt);
 }
+// Identity of the magic wand part of the selection (what lies below brush strokes painted afterwards)
+export function wandOpsKey(T) { return (T ? T.uid || 0 : 0) + '|' + JSON.stringify(reg.ops.filter((o) => o.kind === 'wand' || o.kind === 'part').map((o) => [o.kind, o.op, o.face, opTol(o), opFol(o), o.faces ? o.faces.length : 0])); }
 let regionSeq = 0;
 export const OPEN_R = 1.5; // remove spikes narrower than about 3 edge lengths of the working mesh
 export function recomputeRegion() {
@@ -445,10 +447,13 @@ export function recomputeRegion() {
       // pieces.
       if (popt.snap && !onlyPaint && popt.overrides.length && !window.__paintSnapOld) popt.snapSel = applyOps(T, true);
       const sub = subtractedMask(T); const tB = performance.now();
+      const baseKey = wandOpsKey(T), wandOnly = reg.ops.every((o) => o.kind === 'wand' || o.kind === 'part');
       const plan = await regionPlanBg(part, T, reg.sel, sub, popt);
       if (seq !== regionSeq || state.parts[reg.partIdx] !== part) return;
       const tC = performance.now();
       reg.pending = false; reg.plan = plan;
+      // Keep the snapped magic wand part: brush strokes painted on top are shown exactly over it
+      if (plan.wandLab || (wandOnly && plan.lab)) reg.wandBase = { key: baseKey, lab: plan.wandLab || Uint8Array.from(plan.lab) };
       if (plan.previews) plan.caps.forEach((c, i) => { const pv = plan.previews[i]; if (pv) capPrevCache.set(capPrevKey(T, popt.capOpt, c), pv); });
       reg.lab = reg.plan.lab; const tP = performance.now();
       reg.capTypes = initCapTypes(reg.plan.caps);

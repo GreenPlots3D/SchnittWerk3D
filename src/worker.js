@@ -65,7 +65,30 @@ function fineLabels(d, split) {
     const mr = R.transferLabels(T, reach, H), me = R.transferLabels(T, erase, H);
     for (let f = 0; f < H.nT; f++) if (mr[f] || me[f]) hl[f] = wf[f] && (hl[f] || me[f]) ? 1 : 0;
   }
-  for (const Bs of d.brushes || []) {
+  // Cutting: split the triangles of the original along the round edges of the strokes, so the cut follows the
+  // brush exactly instead of the triangles of the original (path lines keep their own split vertices)
+  const exact = split && !pathLoops && (d.brushes || []).some((Bs) => Bs.stamps && Bs.stamps.length && Bs.r > 0);
+  let exactDone = false;
+  if (exact) {
+    say(tl('Teile die Dreiecke am Pinselrand …'));
+    try {
+      const zone = new Uint8Array(H.nT), strokes = [];
+      for (const Bs of d.brushes) {
+        if (!(Bs.stamps && Bs.stamps.length && Bs.r > 0)) continue;
+        const dil = R.faceRing(T, [Bs.faces]);
+        const mask = R.transferLabels(T, dil, H); for (let f = 0; f < H.nT; f++) if (mask[f]) zone[f] = 1;
+        strokes.push({ f: R.strokeField(Bs.stamps, Bs.r, 3 * (H.refLen || 1) + Bs.r), mask, sub: Bs.op === 'sub' });
+      }
+      const r0 = Math.min(...d.brushes.filter((Bs) => Bs.r > 0).map((Bs) => Bs.r));
+      const hl0 = Math.max((H.refLen || 1) / 8, Math.min(r0 * 0.4, H.refLen || 1));
+      const sp = R.splitAlongStrokes(H, zone, strokes, { h: hl0, full: true, maxTris: H.nT + 6e6 });
+      const pos = new Float64Array(H.pos.length + sp.newPos.length); pos.set(H.pos); pos.set(sp.newPos, H.pos.length);
+      const lab2 = R.strokeLabels(sp, hl, strokes);
+      H = R.buildTopo({ numProp: 3, vertProperties: pos, triVerts: sp.tri }); H.refHOverride = d.refH;
+      hl = lab2; exactDone = true;
+    } catch (e) { console.warn('exact brush edge failed', e); }
+  }
+  for (const Bs of exactDone ? [] : d.brushes || []) {
     const labS = new Uint8Array(T.nT); for (const f of Bs.faces) labS[f] = 1;
     let m = R.transferLabels(T, labS, H);
     // real brush path instead of coarse triangles: smooth edge on the original
