@@ -8,6 +8,11 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Brush: a fast stroke stays one closed band instead of a dotted line (the stroke is filled between pointer events)
 - Brush: the edge of a stroke is round and exact in the preview and in the cut, also with a brush smaller than the triangles of large models. The triangles under the stroke edge are split along it, the separation line lies on the coloured edge, and thin strokes are no longer lost when cutting on the original
 - Points tool and neck finder: the markers are small dots of fixed screen size instead of growing with the model
+- Straight cut with a stub ("Gerade") along a line that climbs steeply, such as round the base of a beak: the stub no longer breaks through the visible surface of the rest beside the line (below the eyes) and no longer takes pieces of that surface with it. The stub stays below the old cut face and keeps the wall to the surface; where that leaves no stub, the note says so and the cut face follows the line
+- Desktop app: after loading a new model, opening the connector tool no longer throws an error in the console (indexes of the previous model's joint were kept)
+
+### Added
+- Desktop app in full screen: "Vollbild beenden" and a close button appear in the header; Esc also leaves full screen, F11 switches it on and off
 
 ## [0.1.0-beta.2] - 2026-12-21
 
