@@ -1709,9 +1709,9 @@ function planeSurface(P, intoA, o = {}) {
   return { u: fr.u, v: fr.v, w: fr.w, origin: c, coef: [z0, 0, 0, 0, 0, 0], rms: 0, D, eps: 0, depth, sunk: true, plane: true,
     margin: -Math.min(0.3, 0.05 * D), smooth: o.shape === 'smooth' ? Math.min(3, Math.max(0.5, 0.08 * D)) : 0,
     angle: Math.max(0, Math.min(30, o.angle || 0)), tilted: !!(o.tiltF || o.tiltS),
-    size: Math.max(10, Math.min(100, o.size || 100)) / 100, round: o.shape === 'round',
+    size: o.shape === 'rect' || o.shape === 'round' ? 1 : Math.max(10, Math.min(100, o.size || 100)) / 100, round: false,
     hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true, shift: stubShift(fr, o),
-    rect: o.shape === 'rect' ? stubRect(fr, o) : null };
+    rect: o.shape === 'rect' || o.shape === 'round' ? stubRect(fr, o) : null };
 }
 // The rectangle the preview showed (world centre, main direction and size), in the frame of this stub: the cut
 // places it there instead of working the place out again on the original, where it would come out slightly
@@ -1726,13 +1726,13 @@ function stubAtFor(S, list) {
   if (!best) return null;
   const d = sub(best.p, S.origin), ax = [dot(best.ax, S.u), dot(best.ax, S.v)], l = Math.hypot(ax[0], ax[1]);
   if (l < 0.5) return null;
-  return { c: [dot(d, S.u), dot(d, S.v)], ax: [ax[0] / l, ax[1] / l], w: best.w, h: best.h, sl: best.sl, rl: best.rl };
+  return { c: [dot(d, S.u), dot(d, S.v)], ax: [ax[0] / l, ax[1] / l], w: best.w, h: best.h, sl: best.sl, rl: best.rl, oval: best.oval };
 }
 // Rounded rectangle stub from the settings: width along the main direction of the cross-section, height across
 // it, turned by rot degrees; 0 = automatic size (the largest such rectangle that fits)
 function stubRect(fr, o) {
   const cl = (x, a, b) => Math.max(a, Math.min(b, Number(x) || 0));
-  return { ax: [1, 0], w: cl(o.rectW, 0, 200), h: cl(o.rectH, 0, 200), rot: cl(o.rectRot, -180, 180) };
+  return { ax: [1, 0], w: cl(o.rectW, 0, 200), h: cl(o.rectH, 0, 200), rot: cl(o.rectRot, -180, 180), oval: o.shape === 'round' };
 }
 // Main direction of an outline (unit vector of the larger principal axis of its area)
 function mainAxis(cs) {
@@ -1768,12 +1768,17 @@ function rectFit(R, cs, t) {
   h = grow((y) => fits(w, y), h, Math.max(h, H0));
   return [w, h];
 }
-// Outline of the rounded rectangle at centre c (stub frame), or null
+const isCircle = (P) => Math.abs(P.w - P.h) < 0.05 * Math.max(P.w, P.h);
+// Outline of the rounded rectangle (or of the circle / oval, R.oval) at centre c (stub frame), or null
 function rectOutline(R, c, w, h) {
-  const a = Math.atan2(R.ax[1], R.ax[0]) + (R.rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a);
-  const rc = 0.15 * Math.min(w, h), hx = w / 2 - rc, hy = h / 2 - rc, pts = [];
-  for (const [qx, qy, a0] of [[hx, hy, 0], [-hx, hy, 90], [-hx, -hy, 180], [hx, -hy, 270]])
-    for (let k = 0; k <= 8; k++) { const t = ((a0 + (90 * k) / 8) * Math.PI) / 180, x = qx + rc * Math.cos(t), y = qy + rc * Math.sin(t); pts.push([c[0] + x * ca - y * sa, c[1] + x * sa + y * ca]); }
+  const a = Math.atan2(R.ax[1], R.ax[0]) + (R.rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), pts = [];
+  if (R.oval) {
+    for (let k = 0; k < 48; k++) { const t = (2 * Math.PI * k) / 48, x = (w / 2) * Math.cos(t), y = (h / 2) * Math.sin(t); pts.push([c[0] + x * ca - y * sa, c[1] + x * sa + y * ca]); }
+  } else {
+    const rc = 0.15 * Math.min(w, h), hx = w / 2 - rc, hy = h / 2 - rc;
+    for (const [qx, qy, a0] of [[hx, hy, 0], [-hx, hy, 90], [-hx, -hy, 180], [hx, -hy, 270]])
+      for (let k = 0; k <= 8; k++) { const t = ((a0 + (90 * k) / 8) * Math.PI) / 180, x = qx + rc * Math.cos(t), y = qy + rc * Math.sin(t); pts.push([c[0] + x * ca - y * sa, c[1] + x * sa + y * ca]); }
+  }
   const cs = W.CrossSection.ofPolygons([pts], 'Positive');
   if (cs.isEmpty()) { cs.delete(); return null; }
   return cs;
@@ -2057,13 +2062,16 @@ function stubPlace(S, solid, capPts) {
   const in1 = in0.offset(-calm, 'Round', 2, 24), inner = in1.offset(calm, 'Round', 2, 24); in0.delete(); in1.delete();
   let best = null; for (const p of inner.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
   S.shiftLimited = false; S.rectLimited = false; S.place = null;
+  if (S.rect && S.at && S.at.oval !== undefined && S.at.oval !== !!S.rect.oval) S.at = null;
   if (!best || best.area() < 1) { if (best) best.delete(); inner.delete(); return null; }
   if (S.rect) {
     // rounded rectangle at the thickest spot (plus the offset). It always stays a whole rectangle: moved, it stops
     // where it would leave the allowed area; too large for its place, it is made smaller about its middle
     const t = thickestSpot(best);
     if (!t) { best.delete(); inner.delete(); return null; }
-    const R = { ...S.rect, ax: S.at ? S.at.ax : mainAxis(best) }, fit = S.at || (R.w > 0 && R.h > 0) ? null : rectFit(R, best, t);
+    const R = { ...S.rect, ax: S.at ? S.at.ax : mainAxis(best) };
+    // automatic size: the largest rectangle along the main direction, or the largest circle at the thickest spot
+    const fit = S.at || (R.w > 0 && R.h > 0) ? null : R.oval ? [1.96 * t.r, 1.96 * t.r] : rectFit(R, best, t);
     best.delete();
     let w = S.at ? S.at.w : R.w > 0 ? R.w : fit[0] * S.size, h = S.at ? S.at.h : R.h > 0 ? R.h : fit[1] * S.size;
     // the preview's place was found on the working mesh: on the original it may run into the wall by a little,
@@ -2094,7 +2102,7 @@ function stubPlace(S, solid, capPts) {
     const r = rectOutline(R, c, w, h);
     if (!r) { inner.delete(); return null; }
     best = r.intersect(inner); r.delete(); inner.delete();
-    S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0) };
+    S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0), oval: !!R.oval };
     if (best.area() < 1) { best.delete(); return null; }
     return stubMainPiece(best);
   }
@@ -2435,7 +2443,7 @@ function regionCapsFlush(ctx, idxs) {
     const r = S.sunk ? planeSplit(ctx.A, ctx.B, S, capPts, tol, ctx.body) : flushSplit(ctx.A, ctx.B, S, capPts);
     if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
     if (S.sunk) ctx.stubs++;
-    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
+    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + (S.rect.oval ? tl('Stummel verkleinert auf {w} × {h} mm: größer passt er hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) })) : '') + (S.place && S.rect.oval && isCircle(S.place) ? ' ' + tl('Runder Stummel: das Teil kann sich in der Aufnahme drehen. Ein Oval (Breite ungleich Höhe) hält es in seiner Lage.') : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
 }
 // Inserts, pins and connectors of the given lines
