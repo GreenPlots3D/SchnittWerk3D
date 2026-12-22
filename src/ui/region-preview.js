@@ -224,9 +224,9 @@ function selectionField(T, base = null) {
   }
   return w;
 }
-// Brush strokes with their exact round edge: the triangles under the strokes are split along the edge (on a copy,
-// only for the display), so the coloured area and the line end where the brush really painted, also when the
-// brush is smaller than the triangles of the working mesh. Below the strokes lies what the magic wand selected
+// Brush strokes with their exact round edge: each triangle under the strokes is clipped at the edge on a fine grid
+// (only for the display, see strokePatch), so the coloured area and the line end where the brush really painted,
+// also when the brush is smaller than the triangles of the working mesh. Below the strokes lies what the magic wand selected
 // (snapped as when cutting). Returns null where that is not known (lasso or earlier strokes below), then the
 // triangle display applies; so it does for brushes far larger than the triangles.
 const objIds = new WeakMap(); let objNext = 1;

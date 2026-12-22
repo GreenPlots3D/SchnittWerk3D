@@ -1217,10 +1217,9 @@ function dist2(a, b) { return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - 
 // strokes: [{ f: strokeField, mask: Uint8Array per triangle of T or null }]. Returns the new vertices, the
 // triangles of the zone and of its neighbours (or of the whole mesh with o.full), each with its parent triangle.
 export function splitAlongStrokes(T, zone, strokes, o = {}) {
-  const nV0 = T.pos.length / 3, P0 = T.pos, h = Math.max(o.h || T.refLen || 1, 1e-6), maxTris = o.maxTris || 4e6, vn0 = o.normals || null;
-  const NP = [], NN = [];
+  const nV0 = T.pos.length / 3, P0 = T.pos, h = Math.max(o.h || T.refLen || 1, 1e-6), maxTris = o.maxTris || 4e6;
+  const NP = [];
   const px = (v) => (v < nV0 ? P0[v * 3] : NP[(v - nV0) * 3]), py = (v) => (v < nV0 ? P0[v * 3 + 1] : NP[(v - nV0) * 3 + 1]), pz = (v) => (v < nV0 ? P0[v * 3 + 2] : NP[(v - nV0) * 3 + 2]);
-  const nrm = (v, k) => (v < nV0 ? vn0[v * 3 + k] : NN[(v - nV0) * 3 + k]);
   const len2 = (a, b) => (px(a) - px(b)) ** 2 + (py(a) - py(b)) ** 2 + (pz(a) - pz(b)) ** 2;
   const lt = [], par = [], inz = [], alive = [], edges = new Map();
   const ek = (a, b) => (a < b ? a * 67108864 + b : b * 67108864 + a);
@@ -1242,7 +1241,6 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
   const newVert = (a, b, t) => {
     const v = nV0 + NP.length / 3;
     NP.push(px(a) + (px(b) - px(a)) * t, py(a) + (py(b) - py(a)) * t, pz(a) + (pz(b) - pz(a)) * t);
-    if (vn0) { const n = [0, 1, 2].map((k) => nrm(a, k) * (1 - t) + nrm(b, k) * t), l = Math.hypot(...n) || 1; NN.push(n[0] / l, n[1] / l, n[2] / l); }
     return v;
   };
   // Split edge a-b at vertex m in every triangle that has it; returns the new triangles
@@ -1291,7 +1289,7 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
   // 2. split every edge the stroke edge crosses exactly at the crossing (close to a corner the corner counts)
   for (const s of strokes) {
     const dv = new Map(), dOf = (v) => { let d = dv.get(v); if (d === undefined) { d = s.f(px(v), py(v), pz(v)); dv.set(v, d); } return d; };
-    const todo = [], seen = new Set();
+    const cross = [], seen = new Set();
     for (let id = 0; id < alive.length; id++) {
       if (!alive[id] || !inz[id] || !counts(id, s)) continue;
       for (let k = 0; k < 3; k++) {
@@ -1299,11 +1297,11 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
         if (seen.has(key)) continue; seen.add(key);
         const da = dOf(a), db = dOf(b);
         if (da === null || db === null || (da < 0) === (db < 0)) continue;
-        todo.push(a, b, da, db);
+        cross.push(a, b, da, db);
       }
     }
-    for (let i = 0; i < todo.length; i += 4) {
-      const a = todo[i], b = todo[i + 1]; let lo = 0, hi = 1, dlo = todo[i + 2];
+    for (let i = 0; i < cross.length; i += 4) {
+      const a = cross[i], b = cross[i + 1]; let lo = 0, hi = 1, dlo = cross[i + 2];
       for (let it = 0; it < 24; it++) {
         const t = (lo + hi) / 2, d = s.f(px(a) + (px(b) - px(a)) * t, py(a) + (py(b) - py(a)) * t, pz(a) + (pz(b) - pz(a)) * t);
         if (d === null || (d < 0) === (dlo < 0)) lo = t; else hi = t;
@@ -1321,7 +1319,7 @@ export function splitAlongStrokes(T, zone, strokes, o = {}) {
   const keep = (f) => { tri[j * 3] = T.tri[f * 3]; tri[j * 3 + 1] = T.tri[f * 3 + 1]; tri[j * 3 + 2] = T.tri[f * 3 + 2]; parent[j] = f; inZone[j++] = zone[f]; };
   if (pass) for (const f of pass) keep(f); else for (let f = 0; f < T.nT; f++) if (mine[f] < 0) keep(f);
   for (let id = 0; id < alive.length; id++) if (alive[id]) { tri[j * 3] = lt[id * 3]; tri[j * 3 + 1] = lt[id * 3 + 1]; tri[j * 3 + 2] = lt[id * 3 + 2]; parent[j] = par[id]; inZone[j++] = zone[par[id]]; }
-  return { nV0, newPos: Float64Array.from(NP), newNrm: vn0 ? Float32Array.from(NN) : null, tri, parent, inZone, px, py, pz };
+  return { nV0, newPos: Float64Array.from(NP), tri, parent, inZone, px, py, pz };
 }
 // The triangles of the lists plus every triangle that shares a corner with one of them (a brush stroke passing
 // close to a corner also reaches the triangles that only touch the corner)
