@@ -1877,9 +1877,9 @@ const NO_ROOM = { empty: true }; // the cap covers no place of the stub outline
 // this way the stub stays one even length, and as a vertical sweep of the cap it still slides straight out.
 // Grid step for the space below the cap: fine enough for small models as well (scales with the size of the line)
 const underCapStep = (S) => Math.max(0.02, Math.min(0.5, stubWall(S) / 2, (S.D || 50) / 80));
-function underCapSolid(S, capPts, base, step) {
+function underCapSolid(S, capPts, base, step, lift = UNDER_CAP_LIFT) {
   const { u, v, w, origin: c } = S;
-  const reach = Math.max(0, S.hMin) + UNDER_CAP_LIFT;
+  const reach = Math.max(0, S.hMin) + lift;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const poly of base) for (const q of poly) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
   if (!(x1 > x0 && y1 > y0)) return null;
@@ -1904,7 +1904,7 @@ function underCapSolid(S, capPts, base, step) {
   }
   // grid points the cap does not cover (outside the line) allow nothing
   let any = false;
-  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + UNDER_CAP_LIFT); any = true; } }
+  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + lift); any = true; } }
   if (!any) return NO_ROOM;
   const N = (nx + 1) * (ny + 1), pos = new Float32Array(N * 6), tri = [];
   const put = (k, x, y, z) => { const p = add(add(add(c, mul(u, x)), mul(v, y)), mul(w, z)); pos[k * 3] = p[0]; pos[k * 3 + 1] = p[1]; pos[k * 3 + 2] = p[2]; };
@@ -1927,73 +1927,77 @@ function underCapSolid(S, capPts, base, step) {
     return r;
   } catch (e) { return null; }
 }
-// Footprint check of the stub above the lowest point of the line. The stub reaches up to the cap (see
-// underCapSolid), so at every point of its outline it fills the space from its end up to the cap. Where the line
-// climbs steeply (round the base of a beak, below an eye or a cheek), that space can contain the visible surface of
-// the rest beside the line: the pocket would break through it. Such places, with the wall around them, are taken
-// out of the outline; the stub stays a straight prism, so it still slides straight out of its pocket. Returns a
-// prism (world coordinates) of the allowed outline, null if nothing needs limiting, or { empty: true } if no stub
-// is left.
-function stubFootprint(S, body, C, U, inv, wall, base) {
-  const best = stubFootprintOutline(S, body, C, U, inv, wall, base);
-  if (!best || best.empty) return best;
-  const z0 = S.coef[0], zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
-  const e = best.extrude(zTop - z0 + 4); best.delete();
-  const m0 = e.translate([0, 0, z0 - 2]); e.delete();
-  const m = m0.transform(frameMat(S)); m0.delete();
-  return m;
-}
-// The allowed stub outline (cross-section in the stub frame), null if nothing needs limiting, or { empty: true }
-function stubFootprintOutline(S, body, C, U, inv, wall, base) {
-  const z0 = S.coef[0], zLine = z0 + Math.max(0, S.hMin), zTop = z0 + Math.max(0, S.hMax) + UNDER_CAP_LIFT + 0.5;
-  if (zTop - zLine < 0.3) return null;
-  const bc = body.intersect(C), loc = bc.transform(inv); bc.delete();
-  const uLoc = U.transform(inv);
-  const b0 = W.CrossSection.ofPolygons(base, 'NonZero'), clip = b0.offset(wall + 1, 'Round', 2, 12);
-  const dz = Math.max(0.02, Math.min(0.5, (S.D || 50) / 80)), n = Math.max(2, Math.min(64, Math.ceil((zTop - zLine) / dz)));
-  const parts = [];
-  for (let k = 0; k <= n; k++) {
-    const z = zLine + ((zTop - zLine) * k) / n;
-    const us = uLoc.slice(z), need = us.intersect(clip); us.delete();
-    if (need.isEmpty()) { need.delete(); continue; }
-    const sl = loc.slice(z), a = sl.intersect(clip); sl.delete();
-    const t = a.simplify(STUB_SIMPLIFY); a.delete();
-    const ins = t.offset(-wall, 'Round', 2, 12); t.delete();
-    const f = need.subtract(ins); need.delete(); ins.delete();
-    if (f.isEmpty()) f.delete(); else parts.push(f);
+// Where the stub goes, in the stub frame: inside the line, where the model is solid over the whole stub length
+// below the cut face (the space below the cap), with a wall to every surface taken off. Size and round shape
+// are applied about the thickest spot of that area, so the stub sits in the middle of the material that can hold
+// it. solid: the model around the line (both sides of the cut). Returns polygons or null if no place is left.
+function stubPlace(S, solid, capPts) {
+  const { u, v, w, origin: c } = S;
+  // the space below the cap itself, without the overlap into the selected part (only the rest is tested)
+  const U0 = underCapSolid(S, capPts, lineOutline(S), underCapStep(S), -0.05);
+  if (!U0 || U0 === NO_ROOM) return null;
+  // kept inside the stub column, which the local cut window is sized for
+  const C = stubSolid(S, 0, null, true), U = C ? U0.intersect(C) : U0; if (C) { C.delete(); U0.delete(); }
+  const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
+  // empty space inside U (beyond a surface of the model), seen along the stub; slivers along faces are ignored
+  const inside = solid.intersect(U), holes = U.subtract(inside), minVol = 1e-6 * S.D * S.D * S.D, keep = [];
+  for (const p of holes.decompose()) { if (p.volume() > minVol) keep.push(p); else p.delete(); }
+  holes.delete(); inside.delete(); U.delete();
+  let area = topOutline(S, true);
+  if (S.smooth > 0) for (const r of [S.smooth, -S.smooth, -S.smooth, S.smooth]) { const f2 = area.offset(r, 'Round', 2, 24); area.delete(); area = f2; }
+  if (keep.length) {
+    const hm = W.Manifold.union(keep); keep.forEach((p) => p.delete());
+    const hl = hm.transform(inv); hm.delete();
+    // seen along the stub, faces of a hole that run along the stub give zero-width slivers: opened away
+    const sh0 = hl.project(); hl.delete();
+    const sh1 = sh0.offset(-0.05, 'Miter', 2), shadow = sh1.offset(0.05, 'Miter', 2); sh0.delete(); sh1.delete();
+    const a2 = area.subtract(shadow); area.delete(); shadow.delete(); area = a2;
   }
-  loc.delete(); uLoc.delete(); clip.delete();
-  if (!parts.length) { b0.delete(); return null; }
-  const forb = W.CrossSection.union(parts); parts.forEach((x) => x.delete());
-  const ok = b0.subtract(forb); b0.delete(); forb.delete();
-  let best = null; for (const p of ok.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
-  ok.delete();
-  if (!best || best.area() < 1) { if (best) best.delete(); return { empty: true }; }
-  const thin = best.simplify(Math.min(0.1, (S.D || 50) / 400)); best.delete();
-  return thin;
+  // the hole outlines run along the outline of the line in places: zero-width remains would stop the offset
+  { const a2 = area.simplify(0.01); area.delete(); area = a2; }
+  const inner = area.offset(-stubWall(S), 'Round', 2, 24); area.delete();
+  let best = null; for (const p of inner.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
+  inner.delete();
+  if (!best || best.area() < 1) { if (best) best.delete(); return null; }
+  if (S.round || S.size < 1) { const f2 = compactOutline(best, S.round, S.size); best.delete(); if (!f2) return null; best = f2; }
+  return stubMainPiece(best);
 }
-// The same limit for the preview, computed on the working mesh around the stub column: the stub outline the cut
-// will use (polygons in the stub frame), the unchanged base if nothing needs limiting, or null if no stub is left
-function previewStubBase(S, T0, capPts, base) {
-  const C = stubSolid(S, 0, null, true); if (!C) return base;
-  let near = null, U = null;
+// The whole outline of the line as polygons (bounds for the space below the cap)
+function lineOutline(S) { const f = topOutline(S, true), p = f.toPolygons(); f.delete(); return p; }
+// Edges of a solid where its faces meet at an angle (outline of the stub for the preview), as point pairs
+function featureEdges(m, deg = 30) {
+  const g = m.getMesh(), P = g.vertProperties, np = g.numProp, tv = g.triVerts, nT = tv.length / 3;
+  const pt = (i) => [P[i * np], P[i * np + 1], P[i * np + 2]], nrm = [], edges = new Map();
+  for (let t = 0; t < nT; t++) {
+    const a = pt(tv[t * 3]), b = pt(tv[t * 3 + 1]), q = pt(tv[t * 3 + 2]), n = cross(sub(b, a), sub(q, a)), l = Math.hypot(n[0], n[1], n[2]) || 1;
+    nrm.push([n[0] / l, n[1] / l, n[2] / l]);
+    for (let k = 0; k < 3; k++) { const i = tv[t * 3 + k], j = tv[t * 3 + (k + 1) % 3], key = i < j ? i * nT * 3 + j : j * nT * 3 + i; const e = edges.get(key); if (e) e.push(t); else edges.set(key, [i, j, t]); }
+  }
+  const c = Math.cos((deg * Math.PI) / 180), out = [];
+  for (const e of edges.values()) if (e.length < 4 || dot(nrm[e[2]], nrm[e[3]]) < c) out.push(...pt(e[0]), ...pt(e[1]));
+  return new Float32Array(out);
+}
+// The stub as the cut will make it, computed on the working mesh around the line, for the preview: outline
+// polygons, triangles and edges; { base: null } if no stub fits; undefined if it cannot be computed.
+function previewStub(S, T0, capPts) {
+  let U = null, near = null, M = null;
   try {
-    U = underCapSolid(S, capPts, base, underCapStep(S));
-    if (U === NO_ROOM) { U = null; return null; }
-    if (!U) return base;
-    const bb = C.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
-    const ref = { pos: T0.pos, tri: T0.tri }, cb = clipToBox(T0.pos, T0.tri, box, ref);
-    if (!cb.near.tri.length) return base;
+    U = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
+    if (U === NO_ROOM) { U = null; return { base: null }; }
+    if (!U) return undefined;
+    const bb = U.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
+    const cb = clipToBox(T0.pos, T0.tri, box, { pos: T0.pos, tri: T0.tri });
+    if (!cb.near.tri.length) return undefined;
     near = new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: cb.near.pos, triVerts: cb.near.tri }));
-    const { u, v, w, origin: c } = S;
-    const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
-    const out = stubFootprintOutline(S, near, C, U, inv, stubWall(S), base);
-    if (!out) return base;
-    if (out.empty) return null;
-    const polys = out.toPolygons(); out.delete();
-    return polys;
-  } catch (e) { return base; }
-  finally { C.delete(); if (U) U.delete(); if (near) near.delete(); }
+    const base = stubPlace(S, near, capPts); if (!base) return { base: null };
+    const P = stubSolid(S, 0, base); if (!P) return { base: null };
+    M = P.intersect(U); P.delete();
+    if (M.isEmpty()) return { base: null };
+    const g = M.getMesh(), vp = g.vertProperties, n = g.numProp, tv = g.triVerts, tris = new Float32Array(tv.length * 3);
+    for (let i = 0; i < tv.length; i++) for (let k = 0; k < 3; k++) tris[i * 3 + k] = vp[tv[i] * n + k];
+    return { base, tris, edges: featureEdges(M) };
+  } catch (e) { return undefined; }
+  finally { if (U) U.delete(); if (near) near.delete(); if (M) M.delete(); }
 }
 function planeSplit(A, B, S, capPts, tol, body) {
   S.tooSmall = false; S.steep = false;
@@ -2006,42 +2010,23 @@ function planeSplit(A, B, S, capPts, tol, body) {
   up.delete();
   if (!keep.length) { other.forEach((p) => p.delete()); C.delete(); return null; }
   const uK = W.Manifold.union(keep); keep.forEach((p) => p.delete());
-  // Cross-sections of that material below the line, intersected, then a wall taken off
-  const { u, v, w, origin: c } = S;
-  const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
-  const loc = uK.transform(inv), z0 = S.coef[0], za = z0 + 0.05, zb = Math.max(za + 0.05, z0 + Math.max(0, S.hMin) - 0.05);
-  const n = Math.max(2, Math.min(16, Math.ceil((zb - za) / 0.5) + 1));
-  let F = null;
-  for (let k = 0; k < n; k++) {
-    const sl = loc.slice(za + ((zb - za) * k) / (n - 1));
-    if (!F) F = sl; else { const f2 = F.intersect(sl); F.delete(); sl.delete(); F = f2; }
-    if (F.isEmpty()) break;
-  }
-  loc.delete();
-  const wall = stubWall(S);
-  // the material with a wall taken off, limited to the stub outline the user asked for (size, round shape)
-  const Fw = F.offset(-wall, 'Round', 2, 24); F.delete();
-  const want = topOutline(S);
-  const Fi = want ? Fw.intersect(want) : Fw; if (want) { want.delete(); Fw.delete(); }
-  const base = stubMainPiece(Fi);
+  const { w } = S;
   const drop = () => other.forEach((p) => p.delete());
-  if (!base) { uK.delete(); drop(); C.delete(); S.tooSmall = true; return null; }
+  // The stub fills the space below the cap (an even stub length under the cut face) where the model is solid
+  // all round it (see underCapSolid, stubPlace)
+  const U0 = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
+  if (!U0 || U0 === NO_ROOM) { if (U0) S.steep = true; uK.delete(); drop(); C.delete(); return null; }
+  // kept inside the column, which the local cut window is sized for
+  const U = U0.intersect(C); U0.delete();
+  const base = stubPlace(S, body, capPts);
+  if (!base) { U.delete(); uK.delete(); drop(); C.delete(); S.tooSmall = true; return null; }
   // stub and pocket end up in the parts: coarser, so their flat faces get only a few more triangles
   let P1 = refineTool(stubSolid(S, 0, base), 2, 0.2), Ps = tol > 0 ? refineTool(stubSolid(S, tol, base), 2, 0.2) : null;
-  if (!P1) { uK.delete(); drop(); C.delete(); if (Ps) Ps.delete(); return null; }
-  // Stub and pocket stay below the cap and keep the wall to the surface of the rest also above the lowest point
-  // of the line (see underCapSolid, stubFootprint)
-  const U = underCapSolid(S, capPts, base, underCapStep(S));
-  if (U === NO_ROOM) { uK.delete(); drop(); C.delete(); P1.delete(); if (Ps) Ps.delete(); S.steep = true; return null; }
-  if (U) {
-    const Q = stubFootprint(S, body, C, U, inv, wall, base);
-    if (Q && Q.empty) { U.delete(); uK.delete(); drop(); C.delete(); P1.delete(); if (Ps) Ps.delete(); S.steep = true; return null; }
-    const clipTo = (m) => { let r = m.intersect(U); if (Q) { const r2 = r.intersect(Q); r.delete(); r = r2; } m.delete(); return r; };
-    P1 = clipTo(P1);
-    // the stub keeps the play at its end as well: the space below the cap moved up by it
-    if (Ps) { const Ut = U.translate(mul(w, tol)), r = Ps.intersect(Ut); Ut.delete(); Ps.delete(); Ps = r; if (Q) { const r2 = Ps.intersect(Q); Ps.delete(); Ps = r2; } }
-    U.delete(); if (Q) Q.delete();
-  }
+  if (!P1) { U.delete(); uK.delete(); drop(); C.delete(); if (Ps) Ps.delete(); return null; }
+  { const r = P1.intersect(U); P1.delete(); P1 = r; }
+  // the stub keeps the play at its end as well: the space below the cap moved up by it
+  if (Ps) { const Ut = U.translate(mul(w, tol)), r = Ps.intersect(Ut); Ut.delete(); Ps.delete(); Ps = r; }
+  U.delete();
   C.delete();
   // Pocket and stub are cut with the stub solids themselves, not with their intersection with B: that intersection
   // shares the cut face with A and B, and booleans on coincident faces leave needle-shaped slivers and tiny
@@ -2080,13 +2065,15 @@ function attachSupport(T0, plan, opts = {}) {
     cap.flush = S; cap.pf0 = cap.pf; maxD = Math.max(maxD, S.D);
     cap.pf = { center, basis: { u: S.u, v: v2, w: intoA }, normal: intoA, poly2 };
     if (S.sunk) {
-      let base = stubBase(S);
-      // the limited outline only matters for the preview (the cut computes it again on the real material)
-      if (base && opts.preview !== false) { const PV = (q) => q < plan.extra.base ? [T.pos[q * 3], T.pos[q * 3 + 1], T.pos[q * 3 + 2]] : plan.extra.list[q - plan.extra.base]; const capPts = []; for (const t of cap.tris) for (const q of t) capPts.push(PV(q)); base = previewStubBase(S, T0, capPts, base); if (!base) S.steep = true; }
+      let base = stubBase(S), pv;
+      // the preview shows the stub as the cut makes it, computed on the working mesh (the cut computes it again on
+      // the real material); the worker plans without it
+      if (base && opts.preview !== false) { const PV = (q) => q < plan.extra.base ? [T.pos[q * 3], T.pos[q * 3 + 1], T.pos[q * 3 + 2]] : plan.extra.list[q - plan.extra.base]; const capPts = []; for (const t of cap.tris) for (const q of t) capPts.push(PV(q)); pv = previewStub(S, T0, capPts); if (pv) base = pv.base; }
       const sp = stubPreview(S, base);
       // too small for a stub: the preview shows the cut face along the line, the cut leaves the stub out with a note
-      S.tooSmall = !sp; cap.flushTris = sp ? sp.tris : null; cap.flushLine = sp ? sp.line : null; cap.flushTop = sp ? sp.top : null;
-      cap.flushSolid = stubTriangles(S, base);
+      S.tooSmall = !sp; cap.flushTris = sp ? sp.tris : null;
+      cap.flushLine = sp ? (pv && pv.edges) || sp.line : null; cap.flushTop = sp && !(pv && pv.edges) ? sp.top : null;
+      cap.flushSolid = sp ? (pv && pv.tris) || stubTriangles(S, base) : null;
     }
     else { cap.flushTris = flushPreview(S); cap.flushLine = flushLine(T, S); }
   }
