@@ -2,7 +2,7 @@
 
 **Schnittwerk ist eine kostenlose Open-Source-Desktop-App (GPL-3.0), die 3D-Modelle entlang frei gewählter Konturen zerschneidet.** Feine Details lassen sich als eigene Einsätze herauslösen, Teile mit Zapfen, Dübeln, Schwalbenschwanz, Magneten oder Kugelgelenken verbinden und große Modelle passend für den Drucker aufteilen. STL, 3MF, STEP.
 
-🇬🇧 [English version](README.md)
+🇬🇧 [English version](README.md) · ⌨️ [Tasten und Tricks](SHORTCUTS.de.md)
 
 <!-- SCREENSHOT: ein Bild beim Schneiden + eine Explosionsansicht mit Verbindern -->
 
