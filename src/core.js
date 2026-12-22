@@ -36,6 +36,8 @@ export const VIEWS = {
   front: { u: [1, 0, 0], v: [0, 0, 1], w: [0, -1, 0], label: tl('Vorderansicht') },
   side:  { u: [0, 1, 0], v: [0, 0, 1], w: [1, 0, 0], label: tl('Seitenansicht') },
 };
+// A drawing view is either a key from VIEWS or a free frame {u, v, w} (orthonormal, u × v = w)
+export function viewFrame(view) { return typeof view === 'string' ? VIEWS[view] : view; }
 
 // ---- Import: triangle soup -> Manifold ----
 // positions: Float32Array (x,y,z per vertex, 3 vertices per triangle, not indexed)
@@ -686,13 +688,13 @@ export function findPlanePins(body, normal, offset, o, seed = null) {
 }
 
 // ---- Contour cut ----
-// view: key from VIEWS, pts: [[u,v],...] in view coordinates (mm)
+// view: key from VIEWS or a free frame (see viewFrame), pts: [[u,v],...] in view coordinates (mm)
 // closed: true = contour is a closed area (punch out), false = open line across the model
 // gap: total gap width (mm), each part is set back by gap/2
 // lim: optional depth range {lo, hi} along the view axis w (closed contours only, see contourSlab); without it the
 // tool reaches through the whole model
 export function cutContour(body, viewKey, pts, closed, gap, conn, lim = null) {
-  const V = VIEWS[viewKey];
+  const V = viewFrame(viewKey);
   const b = { u: V.u, v: V.v, w: V.w };
   const toF = worldToFrame(b), toW = frameToWorld(b);
   const local = body.transform(toF);
@@ -734,7 +736,7 @@ export function cutContour(body, viewKey, pts, closed, gap, conn, lim = null) {
 // front is the largest w). pos: world vertex positions (x,y,z per vertex). Vertices are dense on the models this
 // is used for; null if no vertex lies inside the contour.
 export function contourFront(pos, viewKey, pts) {
-  const V = VIEWS[viewKey]; if (!V || !pts || pts.length < 3) return null;
+  const V = viewFrame(viewKey); if (!V || !pts || pts.length < 3) return null;
   let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
   for (const p of pts) { u0 = Math.min(u0, p[0]); u1 = Math.max(u1, p[0]); v0 = Math.min(v0, p[1]); v1 = Math.max(v1, p[1]); }
   const [ux, uy, uz] = V.u, [vx, vy, vz] = V.v, [wx, wy, wz] = V.w, n = pts.length;
@@ -868,7 +870,7 @@ export function puzzleProfile(a, b, knobs, depth, seg = 24) {
 }
 
 export function projectOutline(body, viewKey) {
-  const V = VIEWS[viewKey];
+  const V = viewFrame(viewKey);
   const local = body.transform(worldToFrame({ u: V.u, v: V.v, w: V.w }));
   const cs = local.project();
   const polys = cs.toPolygons();
@@ -879,7 +881,7 @@ export function projectOutline(body, viewKey) {
 
 // Preview of the cutting tool (clipped to the model region), in world coordinates. lim: depth range as in cutContour
 export function contourToolPreview(body, viewKey, pts, closed, lim = null) {
-  const V = VIEWS[viewKey];
+  const V = viewFrame(viewKey);
   const b = { u: V.u, v: V.v, w: V.w };
   const local = body.transform(worldToFrame(b));
   const bb = bbox(local); local.delete();

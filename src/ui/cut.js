@@ -10,7 +10,7 @@ import { newName } from './parts.js';
 import { planeNormal, planeOffset, updatePlanePreview } from './cut-plane.js';
 import { clearSuggestions, sug } from './suggest.js';
 import { capOpts, insOpts, stubOn } from './region-preview.js';
-import { contourDepth } from './contour.js';
+import { contourAfterCut, contourDepth } from './contour.js';
 import { refreshAll } from './modes.js';
 import { getWorker, workerCall } from './workers.js';
 import { tl, tln } from '../i18n.js';
@@ -165,7 +165,7 @@ export function setupCut() {
     runCut({
       idx: state.selected, msgBusy: tl('Schneide …'),
       job: { kind, normal: n, offset: off, view, pts, closed, gap, depth: kind === 'contour' ? contourDepth() : null },
-      after: () => { state.pts = []; state.planePins = null; setPlacing(false, false); },
+      after: () => { state.pts = []; state.planePins = null; setPlacing(false, false); if (kind === 'contour') contourAfterCut(); },
       conn: null, connHint: true,
     });
   };

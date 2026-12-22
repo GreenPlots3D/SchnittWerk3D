@@ -100,7 +100,7 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 
 - **Neck** <kbd>N</kbd>: click on a neck, arm or foot. The program finds the narrowest spot and suggests cuts.
 - **Plane** <kbd>E</kbd>: a straight cut along X, Y or Z, freely movable and tiltable.
-- **Contour** <kbd>K</kbd>: set and drag points in the drawing area, right-click deletes a point. A click on the first point closes the contour. An open line is extended at both ends. The grid (mm) helps with precise drawing, with steps down to 0.1 mm. The mouse wheel zooms towards the pointer, the middle mouse button (or the right one away from a point) pans the drawing. **Limit cut depth** (closed contour): cuts only a set depth instead of through the whole model, e.g. a sleeve fused to a jacket; two handles in the 3D view set start and end.
+- **Contour** <kbd>K</kbd>: the drawing shows the model from the direction of the 3D view and turns along with it; the first point fixes the direction (lock button). Set and drag points in the drawing area, right-click or <kbd>Alt</kbd> + click deletes a point. A click on the first point closes the contour. An open line is extended at both ends. The raster (mm, off at first) helps with precise drawing, with steps down to 0.1 mm; holding <kbd>Alt</kbd> skips it. The mouse wheel zooms towards the pointer, the middle mouse button (or the right one away from a point) pans the drawing. **Limit cut depth** (closed contour): cuts only a set depth instead of through the whole model, e.g. a sleeve fused to a jacket; two handles in the 3D view set start and end.
 
 ### Connectors (key V)
 

@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import * as C from '../core.js';
 import { $, fmt, reportError, state, status } from './context.js';
-import { previewGroup, renderer } from './scene.js';
+import { camera, controls, previewGroup, renderer } from './scene.js';
 import { geomFromArrays, meshArrays } from './mesh.js';
 import { canCut } from './cut.js';
 import { contourCamera } from './view.js';
@@ -22,6 +22,36 @@ let dragIdx = -1;
 const zv = { zoom: 1, c: null };
 const ZOOM_MIN = 0.5, ZOOM_MAX = 60;
 let pan = null; // {x, y, c} while panning with the middle or right mouse button
+// Drawing direction "free" follows the 3D view until it is locked (with the first point or the lock button)
+let locked = false;
+// Contour put aside when the drawing direction changed, so it can be brought back: {part, sel, view, pts, closed}
+let stash = null;
+const isFree = () => $('view').value === 'free';
+export const contourFollowing = () => isFree() && !locked;
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Frame of the 3D camera: u = right, v = up, w = towards the viewer (an orbit camera has no roll, so u stays level)
+function cameraFrame() {
+  camera.updateMatrixWorld();
+  const e = camera.matrixWorld.elements;
+  const n = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+  return { u: n(e[0], e[1], e[2]), v: n(e[4], e[5], e[6]), w: n(e[8], e[9], e[10]) };
+}
+// Bounding sphere of a part (local coordinates); the free view is fitted to it, so the scale stays put while turning
+const spheres = new WeakMap();
+function partSphere(p) {
+  let S = spheres.get(p.m);
+  if (!S) { const b = C.bbox(p.m); S = { c: [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2), r: Math.hypot(...b.size) / 2 }; spheres.set(p.m, S); }
+  return S;
+}
+// Change the drawing direction; the point of the model at the middle of a zoomed drawing stays in the middle
+function setView(view) {
+  const p = cur(), a = C.viewFrame(state.view), b = C.viewFrame(view);
+  if (p && zv.c && a && b) {
+    const d = dot3(partSphere(p).c, a.w), P = [0, 1, 2].map((k) => a.u[k] * zv.c[0] + a.v[k] * zv.c[1] + a.w[k] * d);
+    zv.c = [dot3(P, b.u), dot3(P, b.v)];
+  }
+  state.view = view;
+}
 
 // Outline and tool preview are computed in the worker (the part's working mesh is plain arrays here)
 let contourIds = 0;
@@ -40,7 +70,7 @@ export async function refreshOutline() {
   try {
     const r = await contourCall({ job: 'outline', view });
     if (id !== outlineReq || cur() !== part || state.view !== view || !r) return;
-    if (!outline || outline.part !== part || outline.view !== view) { zv.zoom = 1; zv.c = null; }
+    if (!outline || outline.part !== part) { zv.zoom = 1; zv.c = null; }
     outline = { polys: r.polys, bb: r.bb, part, view };
     drawContour();
   } catch (e) { reportError(e); }
@@ -91,7 +121,7 @@ export async function contourToolPreviewAsync(p, pts, closed) {
     previewGroup.add(...objs);
     if (r.lim) {
       const c = pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]);
-      setDepthHandles({ V: C.VIEWS[view], c, lim: r.lim, off: p.mesh.position.clone(), objs });
+      setDepthHandles({ V: C.viewFrame(view), c, lim: r.lim, off: p.mesh.position.clone(), objs });
     } else clearDepthHandles();
   } catch (e) { console.warn(e); }
 }
@@ -135,22 +165,34 @@ function shadeSetup() {
   shade.lut = new Uint8ClampedArray(256);
   for (let i = 0; i < 256; i++) { const l = i / 255; shade.lut[i] = Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * Math.pow(l, 1 / 2.4) - 0.055)); }
 }
-function drawShaded(r, dpr) {
-  const p = cur(); if (!p || !p.mesh || !outline) return false;
-  const V = C.VIEWS[outline.view]; if (!V) return false;
+// While the drawing follows a turning 3D view, the coarser working mesh is drawn (it carries no normals of its own)
+const coarseGeos = new WeakMap();
+function coarseGeometry(p) {
+  if (!p.pick) return p.mesh.geometry;
+  let g = coarseGeos.get(p.pick.geometry);
+  if (!g) {
+    const src = p.pick.geometry; g = new THREE.BufferGeometry();
+    g.setAttribute('position', src.getAttribute('position')); g.setIndex(src.getIndex()); g.computeVertexNormals();
+    coarseGeos.set(src, g);
+  }
+  return g;
+}
+function drawShaded(r, dpr, V, coarse) {
+  const p = cur(); if (!p || !p.mesh || !V) return false;
   const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
-  const key = [p.mesh.geometry.uuid, outline.view, xf.s.toFixed(5), xf.ox.toFixed(2), xf.oy.toFixed(2), W, H, cssVar('--accent'), cssVar('--fg-soft')].join('|');
+  const geo = coarse ? coarseGeometry(p) : p.mesh.geometry;
+  const key = [geo.uuid, V.u.join(), V.v.join(), xf.s.toFixed(5), xf.ox.toFixed(2), xf.oy.toFixed(2), W, H, cssVar('--accent'), cssVar('--fg-soft')].join('|');
   if (key !== shade.key) {
     if (!shade.scene) shadeSetup();
     try {
-      const bb = outline.bb, u = new THREE.Vector3(...V.u), v = new THREE.Vector3(...V.v), w = new THREE.Vector3(...V.w);
-      shade.mesh.geometry = p.mesh.geometry;
+      const S = partSphere(p), u = new THREE.Vector3(...V.u), v = new THREE.Vector3(...V.v), w = new THREE.Vector3(...V.w);
+      shade.mesh.geometry = geo;
       shade.mesh.material.color.set(cssVar('--accent')).lerp(new THREE.Color(cssVar('--fg-soft')), 0.45);
-      // camera on the view axis in front of the part (frame origin in u and v), looking along -w with v up
+      // parallel camera on the view axis in front of the part (frame origin in u and v), looking along -w with v up
       const cam = shade.cam, [mx0, my1] = xf.toMm(0, 0), [mx1, my0] = xf.toMm(r.width, r.height);
-      cam.position.copy(w).multiplyScalar(bb.max[2] + 10); cam.up.copy(v); cam.lookAt(0, 0, 0);
+      cam.position.copy(w).multiplyScalar(dot3(S.c, V.w) + S.r + 10); cam.up.copy(v); cam.lookAt(0, 0, 0);
       cam.left = mx0; cam.right = mx1; cam.top = my1; cam.bottom = my0;
-      cam.near = 1; cam.far = bb.size[2] + 20; cam.updateProjectionMatrix();
+      cam.near = 1; cam.far = 2 * S.r + 20; cam.updateProjectionMatrix();
       shade.light.position.copy(w).multiplyScalar(0.8).addScaledVector(v, 0.5).addScaledVector(u, -0.3); shade.light.target.position.set(0, 0, 0);
       if (!shade.rt || shade.rt.width !== W || shade.rt.height !== H) { if (shade.rt) shade.rt.dispose(); shade.rt = new THREE.WebGLRenderTarget(W, H); shade.buf = new Uint8Array(W * H * 4); }
       const prevT = renderer.getRenderTarget(), prevC = renderer.getClearColor(new THREE.Color()), prevA = renderer.getClearAlpha();
@@ -172,23 +214,47 @@ function drawShaded(r, dpr) {
   ctx.drawImage(shade.img, 0, 0, r.width, r.height);
   return true;
 }
+let following = false, followTimer = 0;
+const sphereFit = (r, S) => Math.min(r.width - 56, r.height - 56) / Math.max(1.7 * S.r, 1);
+// Pixels per mm of the 3D view at its orbit centre
+function view3dScale() {
+  const vr = $('viewport').getBoundingClientRect(), D = camera.position.distanceTo(controls.target) || 1;
+  return vr.height / (2 * D * Math.tan((camera.fov * Math.PI) / 360));
+}
 function drawContour() {
-  if (!outline) return;
+  const part = cur(), free = isFree(), V = C.viewFrame(state.view);
+  if (!part || !V || (!outline && !free)) return;
+  // the silhouette belongs to one direction: while the free view turns it is out of date and left out
+  const fresh = !!outline && outline.part === part && outline.view === state.view;
   const r = cv.getBoundingClientRect();
   const dpr = Math.min(devicePixelRatio, 2);
   cv.width = Math.max(1, r.width * dpr); cv.height = Math.max(1, r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const bb = outline.bb;
+  const bb = fresh ? outline.bb : null;
   const pad = 28;
-  const sx = (r.width - 2 * pad) / Math.max(bb.size[0], 1), sy = (r.height - 2 * pad) / Math.max(bb.size[1], 1);
-  const s = Math.min(sx, sy) * zv.zoom;
-  const c = zv.c || [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2];
+  let s, c0;
+  if (free) {
+    const S = partSphere(part);
+    s = sphereFit(r, S);
+    c0 = [dot3(S.c, V.u), dot3(S.c, V.v)];
+    // while following, the drawing mirrors the 3D view: same middle and the same scale as at the orbit centre
+    if (contourFollowing()) {
+      const t = controls.target.clone().sub(part.mesh.position).toArray();
+      zv.zoom = view3dScale() / s; zv.c = [dot3(t, V.u), dot3(t, V.v)];
+    }
+  } else {
+    const ob = outline.bb;
+    s = Math.min((r.width - 2 * pad) / Math.max(ob.size[0], 1), (r.height - 2 * pad) / Math.max(ob.size[1], 1));
+    c0 = [(ob.min[0] + ob.max[0]) / 2, (ob.min[1] + ob.max[1]) / 2];
+  }
+  s *= zv.zoom;
+  const c = zv.c || c0;
   const ox = r.width / 2 - c[0] * s;
   const oy = r.height / 2 + c[1] * s;
   const t = { s, ox, oy, toPx: (p) => [t.ox + p[0] * t.s, t.oy - p[1] * t.s], toMm: (x, y) => [(x - t.ox) / t.s, (t.oy - y) / t.s] };
   xf = t;
   ctx.clearRect(0, 0, r.width, r.height);
-  const shaded = $('contourShade').checked && drawShaded(r, dpr);
+  const shaded = ($('contourShade').checked || !fresh) && drawShaded(r, following ? 1 : dpr, V, following);
   // Grid: 1, 10 or 50 mm depending on the zoom
   const step = s * 1 >= 9 ? 1 : s * 10 < 8 ? 50 : 10;
   ctx.strokeStyle = cssVar('--grid'); ctx.lineWidth = 1;
@@ -197,21 +263,33 @@ function drawContour() {
   for (let x = Math.ceil(mx0 / step) * step; x < mx1; x += step) { const px = xf.toPx([x, 0])[0]; ctx.moveTo(px, 0); ctx.lineTo(px, r.height); }
   for (let y = Math.ceil(my0 / step) * step; y < my1; y += step) { const py = xf.toPx([0, y])[1]; ctx.moveTo(0, py); ctx.lineTo(r.width, py); }
   ctx.stroke();
+  // Snap points of the raster, when they are far enough apart to be told apart
+  const g = Number($('snap').value);
+  if (g > 0 && g * s >= 5) {
+    ctx.fillStyle = cssVar('--fg-soft'); ctx.globalAlpha = 0.55;
+    const d = g * s >= 14 ? 2 : 1.4;
+    for (let x = Math.ceil(mx0 / g) * g; x < mx1; x += g) for (let y = Math.ceil(my0 / g) * g; y < my1; y += g) {
+      const q = xf.toPx([x, y]); ctx.fillRect(q[0] - d / 2, q[1] - d / 2, d, d);
+    }
+    ctx.globalAlpha = 1;
+  }
   // Silhouette: filled when the model is not drawn shaded, always outlined
-  ctx.beginPath();
-  for (const poly of outline.polys) poly.forEach((p, i) => { const q = xf.toPx(p); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
-  ctx.closePath();
-  if (!shaded) { ctx.fillStyle = cssVar('--silhouette'); ctx.fill('evenodd'); }
-  ctx.strokeStyle = cssVar('--fg-soft'); ctx.lineWidth = shaded ? 0.8 : 1.2; ctx.stroke();
+  if (fresh) {
+    ctx.beginPath();
+    for (const poly of outline.polys) poly.forEach((p, i) => { const q = xf.toPx(p); i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]); });
+    ctx.closePath();
+    if (!shaded) { ctx.fillStyle = cssVar('--silhouette'); ctx.fill('evenodd'); }
+    ctx.strokeStyle = cssVar('--fg-soft'); ctx.lineWidth = shaded ? 0.8 : 1.2; ctx.stroke();
+  }
   $('zoomVal').textContent = Math.round(zv.zoom * 100) + ' %';
   // Scale bar
   ctx.fillStyle = cssVar('--fg-soft'); ctx.font = '11px ' + cssVar('--font-mono');
-  ctx.fillText(tl('Raster {step} mm · {w} × {h} mm', { step, w: fmt(bb.size[0], 0), h: fmt(bb.size[1], 0) }), 8, r.height - 8);
+  ctx.fillText(bb ? tl('Raster {step} mm · {w} × {h} mm', { step, w: fmt(bb.size[0], 0), h: fmt(bb.size[1], 0) }) : tl('Raster {step} mm', { step }), 8, r.height - 8);
   // Contour
   const pts = state.pts;
   const closed = $('closed').checked;
   contourExtHit = false;
-  if (pts.length >= 2 && !closed) {
+  if (pts.length >= 2 && !closed && fresh) {
     // Dashed extension: an open line is extended at both ends and cuts through everything it meets. Where the
     // extension crosses the silhouette it is drawn thicker and the hint says so.
     const ext = (a, b) => { const d = [a[0] - b[0], a[1] - b[1]], l = Math.hypot(...d) || 1; return [a[0] + (d[0] / l) * 2000, a[1] + (d[1] / l) * 2000]; };
@@ -243,13 +321,14 @@ function nearestPt(x, y) {
   state.pts.forEach((p, i) => { const q = xf.toPx(p); const d = Math.hypot(q[0] - x, q[1] - y); if (d < bd) { bd = d; best = i; } });
   return best;
 }
-function snap(mm) {
-  const g = Number($('snap').value);
+// The raster is skipped while Alt is held
+function snap(mm, e) {
+  const g = e && e.altKey ? 0 : Number($('snap').value);
   return g > 0 ? mm.map((v) => +(Math.round(v / g) * g).toFixed(6)) : mm;
 }
 let prevTimer = 0;
 export function contourChanged() {
-  drawContour(); if (state.mode === 'contour') updateHint();
+  drawContour(); if (state.mode === 'contour') { updateHint(); lockUi(); }
   clearTimeout(prevTimer);
   prevTimer = setTimeout(updatePlanePreview, 60);
   $('cutBtn').disabled = !canCut();
@@ -278,6 +357,56 @@ function depthUi() {
   if (!on) clearDepthHandles();
 }
 
+// The free drawing direction follows the 3D view: the shaded model is drawn from the coarse mesh while turning,
+// the silhouette is fetched once the view rests
+function followCamera() {
+  if (state.mode !== 'contour' || !contourFollowing() || !cur()) return;
+  setView(cameraFrame());
+  following = true; requestDraw();
+  clearTimeout(followTimer);
+  followTimer = setTimeout(() => { following = false; refreshOutline(); }, 180);
+}
+// Entering the contour tool: a free view takes the direction of the 3D view, a fixed one turns the 3D view to it
+export function contourEnter() {
+  if (contourFollowing()) setView(cameraFrame()); else contourCamera();
+  lockUi();
+}
+let prevSel = 'free';
+// A drawn contour belongs to its drawing direction: before the direction changes it is put aside, not dropped
+function putAside(sel) {
+  if (!state.pts.length) return;
+  stash = { part: cur(), sel, view: state.view, pts: state.pts, closed: $('closed').checked };
+  status(tln(stash.pts.length, 'Die Kontur (1 Punkt) gehört zur bisherigen Blickrichtung und ist zurückgelegt. „Kontur zurückholen“ bringt sie mit dieser Blickrichtung wieder.', 'Die Kontur ({n} Punkte) gehört zur bisherigen Blickrichtung und ist zurückgelegt. „Kontur zurückholen“ bringt sie mit dieser Blickrichtung wieder.'), 'ok');
+  state.pts = [];
+}
+function restoreContour() {
+  const s = stash; if (!s || s.part !== cur()) return;
+  stash = null; putAside($('view').value);
+  $('view').value = prevSel = s.sel; state.view = s.view; state.pts = s.pts; $('closed').checked = s.closed;
+  locked = s.sel === 'free'; zv.zoom = 1; zv.c = null;
+  contourCamera(s.view);
+  depthUi(); lockUi(); refreshOutline(); contourChanged();
+}
+function setLocked(on) {
+  if (locked === on) return;
+  if (!on) putAside('free');
+  locked = on; lockUi();
+  if (!on) { followCamera(); contourChanged(); }
+}
+// After a cut the free view follows the 3D view again
+export function contourAfterCut() { if (isFree() && locked) { locked = false; lockUi(); followCamera(); } }
+function lockUi() {
+  const b = $('viewLock'), free = isFree();
+  b.hidden = !free;
+  b.setAttribute('aria-pressed', String(locked));
+  b.querySelector('use').setAttribute('href', locked ? '#i-lock' : '#i-unlock');
+  b.querySelector('span').textContent = locked ? tl('Ansicht fest') : tl('Folgt der 3D-Ansicht');
+  b.title = locked ? tl('Die Zeichnung behält ihre Blickrichtung, rechts lässt sich das Modell frei drehen, um Schnitt und Tiefe zu prüfen. Klick löst die Ansicht wieder.') : tl('Die Zeichnung zeigt das Modell aus der Richtung der 3D-Ansicht rechts. Mit dem ersten Punkt (oder diesem Knopf) bleibt die Richtung fest.');
+  const sb = $('contourRestore');
+  sb.hidden = !(stash && stash.part === cur());
+  if (!sb.hidden) sb.textContent = tln(stash.pts.length, 'Kontur zurückholen (1 Punkt)', 'Kontur zurückholen ({n} Punkte)');
+}
+
 // Wire up event handlers and initial state; called once from app.js
 export function setupContour() {
   new ResizeObserver(() => drawContour()).observe(cv);
@@ -286,8 +415,10 @@ export function setupContour() {
   cv.addEventListener('wheel', (e) => {
     if (!xf) return;
     e.preventDefault();
-    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    zoomAt(x, y, Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)));
+    const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, f = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+    // a drawing that follows the 3D view zooms the 3D view, so both stay alike
+    if (contourFollowing()) { camera.position.sub(controls.target).multiplyScalar(1 / f).add(controls.target); controls.update(); return; }
+    zoomAt(x, y, f);
   }, { passive: false });
   cv.addEventListener('pointerdown', (e) => {
     if (!xf) return;
@@ -296,11 +427,12 @@ export function setupContour() {
     // Middle button, or right button away from a point: move the drawing
     if (e.button === 1 || (e.button === 2 && i < 0)) {
       e.preventDefault();
-      pan = { x: e.clientX, y: e.clientY, c: xf.toMm(r.width / 2, r.height / 2), moved: false };
+      pan = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, c: xf.toMm(r.width / 2, r.height / 2), moved: false };
       cv.setPointerCapture(e.pointerId); cv.style.cursor = 'grabbing';
       return;
     }
-    if (e.button === 2) { state.pts.splice(i, 1); contourChanged(); return; }
+    // right click or Alt+click on a point removes it (Alt+click as with the path tool)
+    if (e.button === 2 || (e.button === 0 && e.altKey && i >= 0)) { state.pts.splice(i, 1); contourChanged(); return; }
     if (e.button !== 0) return;
     if (i === 0 && state.pts.length >= 3 && !$('closed').checked) {
       $('closed').checked = true; depthUi(); contourChanged();
@@ -309,7 +441,9 @@ export function setupContour() {
     }
     if (i >= 0) { dragIdx = i; cv.setPointerCapture(e.pointerId); drawContour(); return; }
     // Insert point: if close to a segment, insert it there, otherwise append
-    const mm = snap(xf.toMm(x, y));
+    const mm = snap(xf.toMm(x, y), e);
+    // the first point fixes the free drawing direction, so the 3D view can be turned to check the cut
+    if (isFree() && !locked) setLocked(true);
     let ins = state.pts.length;
     for (let k = 0; k < state.pts.length - 1; k++) {
       const a = xf.toPx(state.pts[k]), b = xf.toPx(state.pts[k + 1]);
@@ -324,13 +458,21 @@ export function setupContour() {
     if (pan) {
       const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
       if (Math.abs(dx) + Math.abs(dy) > 2) pan.moved = true;
+      if (contourFollowing()) {
+        // moves the 3D view along, the drawing follows it
+        const V = C.viewFrame(state.view), mx = -(e.clientX - pan.lx) / xf.s, my = (e.clientY - pan.ly) / xf.s;
+        const d = new THREE.Vector3(...V.u).multiplyScalar(mx).addScaledVector(new THREE.Vector3(...V.v), my);
+        pan.lx = e.clientX; pan.ly = e.clientY;
+        camera.position.add(d); controls.target.add(d); controls.update();
+        return;
+      }
       zv.c = [pan.c[0] - dx / xf.s, pan.c[1] + dy / xf.s];
       requestDraw();
       return;
     }
     if (dragIdx < 0) return;
     const r = cv.getBoundingClientRect();
-    state.pts[dragIdx] = snap(xf.toMm(e.clientX - r.left, e.clientY - r.top));
+    state.pts[dragIdx] = snap(xf.toMm(e.clientX - r.left, e.clientY - r.top), e);
     drawContour();
   });
   const endPan = () => { if (pan) { pan = null; cv.style.cursor = ''; } };
@@ -339,7 +481,18 @@ export function setupContour() {
   cv.addEventListener('auxclick', (e) => e.preventDefault());
   $('zoomIn').onclick = () => { const r = cv.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.5); };
   $('zoomOut').onclick = () => { const r = cv.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1 / 1.5); };
-  $('zoomFit').onclick = () => { zv.zoom = 1; zv.c = null; drawContour(); };
+  $('zoomFit').onclick = () => {
+    const p = cur();
+    if (p && contourFollowing()) {
+      // the whole part in the drawing: the 3D view centres on it at the matching distance
+      const S = partSphere(p), r = cv.getBoundingClientRect(), vr = $('viewport').getBoundingClientRect();
+      const c = new THREE.Vector3(...S.c).add(p.mesh.position), dir = camera.position.clone().sub(controls.target).normalize();
+      const D = vr.height / (2 * Math.tan((camera.fov * Math.PI) / 360) * sphereFit(r, S));
+      controls.target.copy(c); camera.position.copy(c).addScaledVector(dir, D); controls.update();
+      return;
+    }
+    zv.zoom = 1; zv.c = null; drawContour();
+  };
   $('contourShade').onchange = () => drawContour();
   for (const id of ['depthOn', 'depthLen', 'depthOff']) $(id).addEventListener('change', () => { depthUi(); contourChanged(); });
   // fine raster steps with the decimal separator of the interface language
@@ -349,7 +502,20 @@ export function setupContour() {
   $('clearPts').onclick = () => { state.pts = []; contourChanged(); };
   $('popPt').onclick = () => { state.pts.pop(); contourChanged(); };
   $('closed').onchange = () => { depthUi(); contourChanged(); };
-  $('view').onchange = () => { state.view = $('view').value; state.pts = []; zv.zoom = 1; zv.c = null; refreshOutline(); contourChanged(); contourCamera(); };
+  $('view').onchange = () => {
+    putAside(prevSel);
+    prevSel = $('view').value; locked = false; zv.zoom = 1; zv.c = null;
+    if (isFree()) setView(cameraFrame()); else { state.view = $('view').value; contourCamera(); }
+    lockUi(); refreshOutline(); contourChanged();
+  };
+  $('viewLock').onclick = () => setLocked(!locked);
+  $('contourRestore').onclick = restoreContour;
+  controls.addEventListener('change', followCamera);
+  // Alt skips the raster here; releasing it must not move the focus to the window menu
+  window.addEventListener('keyup', (e) => { if (e.key === 'Alt' && state.mode === 'contour') e.preventDefault(); });
+  // fine contours need no raster: it starts switched off, whatever the browser restored after reloading
+  $('snap').value = '0'; $('snap').addEventListener('change', () => drawContour());
+  lockUi();
   $('makeDovetail').onclick = () => {
     const kind = $('dtKind') ? $('dtKind').value : 'dovetail', name = { dovetail: tl('Schwalbenschwanz-Profil'), puzzle: tl('Puzzle-Profil'), tongue: tl('Feder-und-Nut-Profil') }[kind];
     if (state.pts.length !== 2) { status(tl('Für das {name} zuerst genau zwei Punkte setzen (Anfang und Ende einer geraden Linie quer durchs Modell).', { name }), 'error'); return; }

@@ -20,7 +20,7 @@ import { hitAt, setupPointer } from './ui/pointer.js';
 import { cur } from './ui/parts.js';
 import { asList, autosaveNow, loadProject, setupProject } from './ui/project.js';
 import { planeOffset, setupCutPlane } from './ui/cut-plane.js';
-import { contourChanged, contourDepth, contourExtHit, xf, setupContour } from './ui/contour.js';
+import { contourChanged, contourDepth, contourExtHit, contourFollowing, xf, setupContour } from './ui/contour.js';
 import { lassoClick, lassoClose, setupLasso } from './ui/lasso.js';
 import { convertToPath, setupWandPath } from './ui/wand-path.js';
 import { brushCursor, setupBrush } from './ui/brush.js';
@@ -217,14 +217,16 @@ window.__schnittwerk = {
   get labKept() { const a = window.__labKeep, b = reg.lab; if (!a || !b) return null; let n = 0, k = 0; for (let f = 0; f < a.length; f++) if (a[f]) { n++; if (b[f]) k++; } return { before: n, kept: k }; },
   get selStats() { if (!reg.sel || !reg.lab) return null; let s = 0, l = 0, lost = 0; for (let f = 0; f < reg.sel.length; f++) { s += reg.sel[f]; l += reg.lab[f]; if (reg.sel[f] && !reg.lab[f]) lost++; } return { sel: s, lab: l, lost, caps: reg.plan ? reg.plan.caps.length : 0 }; },
   setContour(pts, closed) { state.pts = pts.map((q) => q.slice()); $('closed').checked = !!closed; contourChanged(); },
-  get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
+  get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, sel: $('view').value, following: contourFollowing(), restore: !$('contourRestore').hidden, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
   contourPx(mm) { return xf ? xf.toPx(mm) : null; },
+  orbitStep(a) { const o = controls.target, p = camera.position.clone().sub(o); p.applyAxisAngle(new THREE.Vector3(0, 0, 1), a); camera.position.copy(o).add(p); controls.update(); },
+  cameraBack() { camera.updateMatrixWorld(); const e = camera.matrixWorld.elements, l = Math.hypot(e[8], e[9], e[10]); return [e[8] / l, e[9] / l, e[10] / l]; },
   get contourDepth() { return contourDepth(); },
   get contourExtHit() { return contourExtHit; },
   // vertices of part i in the frame of the drawing view (u, v), every k-th
-  partW(i) { const V = C.VIEWS[state.view], P = state.parts[i].m.pos; let lo = Infinity, hi = -Infinity; for (let j = 0; j < P.length; j += 3) { const w = V.w[0] * P[j] + V.w[1] * P[j + 1] + V.w[2] * P[j + 2]; lo = Math.min(lo, w); hi = Math.max(hi, w); } return [lo, hi]; },
-  partUV(i, k = 7) { const V = C.VIEWS[state.view], P = state.parts[i].m.pos, out = []; for (let j = 0; j < P.length; j += 3 * k) out.push([V.u[0] * P[j] + V.u[1] * P[j + 1] + V.u[2] * P[j + 2], V.v[0] * P[j] + V.v[1] * P[j + 1] + V.v[2] * P[j + 2]]); return out; },
-  get contourPreviewUV() { const V = C.VIEWS[state.view], out = []; for (const o of previewGroup.children) if (o.userData.contourTool && o.isMesh) { const a = o.geometry.getAttribute('position'); for (let j = 0; j < a.count; j++) out.push([V.u[0] * a.getX(j) + V.u[1] * a.getY(j) + V.u[2] * a.getZ(j), V.v[0] * a.getX(j) + V.v[1] * a.getY(j) + V.v[2] * a.getZ(j)]); } return out; },
+  partW(i) { const V = C.viewFrame(state.view), P = state.parts[i].m.pos; let lo = Infinity, hi = -Infinity; for (let j = 0; j < P.length; j += 3) { const w = V.w[0] * P[j] + V.w[1] * P[j + 1] + V.w[2] * P[j + 2]; lo = Math.min(lo, w); hi = Math.max(hi, w); } return [lo, hi]; },
+  partUV(i, k = 7) { const V = C.viewFrame(state.view), P = state.parts[i].m.pos, out = []; for (let j = 0; j < P.length; j += 3 * k) out.push([V.u[0] * P[j] + V.u[1] * P[j + 1] + V.u[2] * P[j + 2], V.v[0] * P[j] + V.v[1] * P[j + 1] + V.v[2] * P[j + 2]]); return out; },
+  get contourPreviewUV() { const V = C.viewFrame(state.view), out = []; for (const o of previewGroup.children) if (o.userData.contourTool && o.isMesh) { const a = o.geometry.getAttribute('position'); for (let j = 0; j < a.count; j++) out.push([V.u[0] * a.getX(j) + V.u[1] * a.getY(j) + V.u[2] * a.getZ(j), V.v[0] * a.getX(j) + V.v[1] * a.getY(j) + V.v[2] * a.getZ(j)]); } return out; },
   toScreenWorld(p) { const v = new THREE.Vector3(...p).project(camera), r = renderer.domElement.getBoundingClientRect(); return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },
   toScreen(p) {
     const v = new THREE.Vector3(...p).add(cur().mesh.position).project(camera);

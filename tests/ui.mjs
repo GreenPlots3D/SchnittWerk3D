@@ -16,6 +16,7 @@ const HTML = 'file://' + path.join(DIR, '..', 'build', 'schnittwerk-web.html');
 const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
 // German locale: the steps below wait for German status texts; the English interface has its own step at the end
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'de-DE' });
+await page.addInitScript(() => { window.__noExplodeAnim = true; }); // positions are read right after a click; one step turns the glide on
 let pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
 const results = [];
@@ -821,6 +822,8 @@ await step('Verbinder: bleiben im Projekt änderbar', async () => {
 
 // Signed distance of p from the line a-b (drawing plane, mm)
 const sdLine = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy); return ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / L; };
+// The contour steps below draw in the front view (the tool starts in the free view that follows the 3D camera)
+const frontView = async () => { await page.selectOption('#view', 'front'); await page.waitForTimeout(800); await idle(); };
 const clickMm = async (q) => {
   const px = await api((q) => window.__schnittwerk.contourPx(q), q);
   const r = await api(() => { const e = document.getElementById('draw').getBoundingClientRect(); return [e.x, e.y]; });
@@ -828,14 +831,14 @@ const clickMm = async (q) => {
 };
 
 await step('Kontur: Umriss, Linie, Schnitt genau auf der Linie', async () => {
-  await fresh(); await press('k'); await page.waitForTimeout(800);
+  await fresh(); await press('k'); await frontView();
   const ink = await api(() => { const c = document.getElementById('draw'), x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 4) if (x[i] > 0) n++; return n; });
   expect(ink > 1000, 'Zeichenfläche leer');
   // shoulder to hip on the side with the staff; the upper extension runs through the head
   const A = [20, 140], B = [30, 60];
   await clickMm(A); await clickMm(B);
   const st = await api(() => window.__schnittwerk.contourState);
-  expect(JSON.stringify(st.pts) === JSON.stringify([A, B]), `Klick landet bei ${JSON.stringify(st.pts)} statt ${JSON.stringify([A, B])}`);
+  expect(st.pts.length === 2 && st.pts.every((q, i) => Math.hypot(q[0] - [A, B][i][0], q[1] - [A, B][i][1]) < 0.01), `Klick landet bei ${JSON.stringify(st.pts)} statt ${JSON.stringify([A, B])}`);
   expect(await api(() => window.__schnittwerk.contourExtHit), 'keine Warnung, obwohl die Verlängerung durch den Kopf läuft');
   await page.waitForFunction(() => window.__schnittwerk.contourPreviewUV.length > 0, null, { timeout: 30000 });
   const d = (await api(() => window.__schnittwerk.contourPreviewUV)).map((q) => sdLine(q, A, B));
@@ -852,7 +855,7 @@ await step('Kontur: Umriss, Linie, Schnitt genau auf der Linie', async () => {
 });
 
 await step('Kontur: geschlossen per Klick auf den ersten Punkt', async () => {
-  await fresh(); await press('k'); await page.waitForTimeout(800);
+  await fresh(); await press('k'); await frontView();
   const R = [[26, 8], [60, 8], [60, 150], [26, 150]];
   for (const q of [...R, R[0]]) await clickMm(q);
   const st = await api(() => window.__schnittwerk.contourState);
@@ -868,7 +871,7 @@ await step('Kontur: geschlossen per Klick auf den ersten Punkt', async () => {
 });
 
 await step('Kontur: geschlossen mit begrenzter Schnitttiefe, Zoom', async () => {
-  await fresh(); await press('k'); await page.waitForTimeout(800);
+  await fresh(); await press('k'); await frontView();
   // zoom with the wheel: the point under the pointer stays in place
   const r = await api(() => { const e = document.getElementById('draw').getBoundingClientRect(); return [e.x, e.y]; });
   const q0 = [40, 80], p0 = await api((q) => window.__schnittwerk.contourPx(q), q0);
@@ -893,8 +896,66 @@ await step('Kontur: geschlossen mit begrenzter Schnitttiefe, Zoom', async () => 
   return `Tiefe ${(hi - lo).toFixed(2)} mm, ${v[k]} mm³`;
 });
 
-await step('Kontur: Puzzle-Profil greift ineinander', async () => {
+await step('Kontur: Zeichnung folgt der 3D-Ansicht, erster Punkt hält sie fest', async () => {
   await fresh(); await press('k'); await page.waitForTimeout(800);
+  const st0 = await api(() => window.__schnittwerk.contourState);
+  expect(st0.sel === 'free' && st0.following, `startet nicht frei (${st0.sel}, folgt: ${st0.following})`);
+  expect((await page.inputValue('#snap')) === '0', 'Raster ist nicht aus');
+  // the drawing direction equals the camera direction
+  const camW = () => api(() => window.__schnittwerk.cameraBack());
+  const vw = (st) => st.view.w, ang = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180 / Math.PI;
+  expect(ang(vw(st0), await camW()) < 0.5, 'Zeichnung zeigt nicht aus der Richtung der 3D-Ansicht');
+  // orbit the 3D view: the drawing follows
+  const vp = await api(() => { const e = document.getElementById('viewport').getBoundingClientRect(); return [e.x + e.width / 2, e.y + e.height / 2]; });
+  // the 3D view glides on after releasing the mouse: wait until it rests
+  const settle = async () => { let a = await camW(); for (let i = 0; i < 40; i++) { await page.waitForTimeout(250); const b = await camW(); if (ang(a, b) < 0.01) return; a = b; } };
+  const drag = async (dx, dy) => { await page.mouse.move(vp[0], vp[1]); await page.mouse.down(); for (let i = 1; i <= 8; i++) await page.mouse.move(vp[0] + (dx * i) / 8, vp[1] + (dy * i) / 8); await page.mouse.up(); await settle(); await page.waitForTimeout(400); };
+  await drag(160, -60);
+  const st1 = await api(() => window.__schnittwerk.contourState);
+  expect(ang(vw(st1), vw(st0)) > 10, `Zeichnung ist nicht mitgedreht (${ang(vw(st1), vw(st0)).toFixed(1)}°)`);
+  expect(ang(vw(st1), await camW()) < 0.5, `Zeichnung hinkt der 3D-Ansicht hinterher (${ang(vw(st1), await camW()).toFixed(2)}°, ${JSON.stringify(vw(st1))} / ${JSON.stringify(await camW())})`);
+  const ink = await api(() => { const c = document.getElementById('draw'), x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 4) if (x[i] > 0) n++; return n; });
+  expect(ink > 1000, 'Zeichenfläche leer');
+  // the first point fixes the direction; turning the 3D view afterwards leaves the drawing alone
+  const r = await api(() => { const e = document.getElementById('draw').getBoundingClientRect(); return [e.x + e.width / 2, e.y + e.height / 2]; });
+  await click(r); await click([r[0] + 40, r[1] + 30]);
+  const st2 = await api(() => window.__schnittwerk.contourState);
+  expect(!st2.following && st2.pts.length === 2, `nicht festgehalten (folgt: ${st2.following}, ${st2.pts.length} Punkte)`);
+  expect((await page.getAttribute('#viewLock', 'aria-pressed')) === 'true', 'Schloss zeigt nicht „fest“');
+  await drag(-120, 40);
+  const st3 = await api(() => window.__schnittwerk.contourState);
+  expect(JSON.stringify(st3.view) === JSON.stringify(st2.view) && st3.pts.length === 2, 'feste Ansicht hat sich mitgedreht');
+  // releasing the lock puts the contour aside, it can be brought back with its direction
+  await page.click('#viewLock'); await page.waitForTimeout(500);
+  const st4 = await api(() => window.__schnittwerk.contourState);
+  expect(st4.following && st4.pts.length === 0 && st4.restore, `Lösen: folgt ${st4.following}, ${st4.pts.length} Punkte, zurückholen ${st4.restore}`);
+  expect(ang(vw(st4), await camW()) < 0.5, 'nach dem Lösen nicht wieder in Richtung der 3D-Ansicht');
+  await page.click('#contourRestore'); await settle(); await page.waitForTimeout(400);
+  const st5 = await api(() => window.__schnittwerk.contourState);
+  expect(!st5.following && JSON.stringify(st5.pts) === JSON.stringify(st2.pts) && ang(vw(st5), vw(st2)) < 1e-6, 'Kontur nicht mit ihrer Blickrichtung zurück');
+  expect(ang(await camW(), vw(st2)) < 1, '3D-Ansicht nicht auf die Blickrichtung der Kontur gedreht');
+  // raster: points snap, Alt skips it
+  await page.selectOption('#snap', '5'); await page.waitForTimeout(300);
+  await click([r[0] + 13, r[1] - 47]);
+  let q = (await api(() => window.__schnittwerk.contourState)).pts.at(-1);
+  expect(q.every((v) => Math.abs(v / 5 - Math.round(v / 5)) < 1e-6), 'Punkt nicht auf dem Raster: ' + JSON.stringify(q));
+  await click([r[0] + 17, r[1] - 61], ['Alt']);
+  q = (await api(() => window.__schnittwerk.contourState)).pts.at(-1);
+  expect(!q.every((v) => Math.abs(v / 5 - Math.round(v / 5)) < 1e-6), 'Alt setzt das Raster nicht aus: ' + JSON.stringify(q));
+  // a closed contour in the turned view cuts the part
+  await page.selectOption('#snap', '0');
+  await page.click('#clearPts');
+  const R = [[-40, -60], [40, -60], [40, 60], [-40, 60]];
+  const pc = await api(() => { const e = document.getElementById('draw').getBoundingClientRect(); return [e.x + e.width / 2, e.y + e.height / 2]; });
+  for (const d of [...R, R[0]]) await click([pc[0] + d[0], pc[1] + d[1]]);
+  await page.click('#cutBtn'); await waitStatus(/Geschnitten|Fehler|teilt/); await idle();
+  expect((await nParts()) === 2, `Teile: ${await nParts()} statt 2 (${(await status()).slice(0, 100)})`);
+  expect((await api(() => window.__schnittwerk.contourState)).following, 'nach dem Schnitt folgt die Zeichnung nicht wieder der 3D-Ansicht');
+  return 'folgt, hält fest, zurückholen, Raster/Alt, Schnitt in gedrehter Ansicht';
+});
+
+await step('Kontur: Puzzle-Profil greift ineinander', async () => {
+  await fresh(); await press('k'); await frontView();
   const A = [5, 90], B = [60, 90];
   await clickMm(A); await clickMm(B);
   await api(() => { document.querySelector('#makeDovetail').closest('details').open = true; const e = document.getElementById('dtKind'); e.value = 'puzzle'; e.dispatchEvent(new Event('change')); });
@@ -1089,7 +1150,7 @@ await step('Explosion: Teile zurück an ihren Platz, einzeln und alle', async ()
   // exploding away from the centre still takes every part off its cut face
   const ec = await api(() => window.__schnittwerk.explodeCheck());
   expect(!ec.n || ec.min >= 0.65, `Teil gleitet an seiner Schnittfläche entlang (Anteil ${ec.min})`);
-  await page.selectOption('#explodeMode', 'cut'); await page.waitForTimeout(300);
+  await page.selectOption('#explodeMode', 'axis'); await page.waitForTimeout(300);
   return `${n} Teile, Schnittflächen-Anteil min ${ec.min} (${ec.n})`;
 });
 
@@ -1187,11 +1248,11 @@ await step('Explosion: Griff immer da und bis in den Sitz zurück, alle Richtung
   expect(await arrowOf(first), 'Klick neben den Griff lässt ihn verschwinden');
   // every direction mode: with the slider at 10 the part goes all the way back to its seat and out again
   const res = [];
-  for (const m of ['axis', 'cut', 'center', 'up', 'flat']) {
+  for (const m of ['axis', 'center']) {
     await page.selectOption('#explodeMode', m); await page.waitForTimeout(500); await idle();
     await slider(10); for (let i = 0; i < pulls0.length; i++) await api((i) => window.__schnittwerk.setPull(i, 0), i); await page.waitForTimeout(400);
     const withArrow = (await api(() => window.__schnittwerk.arrows));
-    if (!withArrow.length) { res.push(m + ': kein Griff'); expect(m === 'up' || m === 'flat', `Modus ${m}: kein Griff`); continue; }
+    if (!withArrow.length) { res.push(m + ': kein Griff'); expect(false, `Modus ${m}: kein Griff`); continue; }
     const i = withArrow[0].i; a = await arrowOf(i);
     const p0 = await pos(i); await drag(a, 80); a = await arrowOf(i); const p1 = await pos(i);
     expect(p1 > p0 + 0.5, `Modus ${m}: Teil lässt sich nicht weiter herausziehen (${p0} -> ${p1})`);
@@ -1295,6 +1356,30 @@ await step('Explosion: neuer Schnitt nach „Zusammen“ bewegt nur das neue Tei
   expect(Number(await page.$eval('#explode', (e) => e.value)) === 0, 'der Regler steht nicht mehr auf 0');
   shown.forEach((s, i) => { if (!(pulls[i] > 0)) expect(s && Math.hypot(...s) < 0.05, `Teil ${i} ist verschoben, obwohl es nicht neu ist: ${s}`); });
   return `${n1} -> ${n2} Teile, ${n2 - n1} neu bewegt, alle anderen an ihrem Platz`;
+});
+
+await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtungen', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  const modes = await page.$$eval('#explodeMode option', (o) => o.map((e) => e.value));
+  expect(modes.join() === 'axis,center,plate', 'Richtungsmenü: ' + modes.join());
+  await page.evaluate(() => { window.__noExplodeAnim = false; });
+  const apart = await api(() => window.__schnittwerk.meshPos);
+  expect(apart.some((q) => q.some((v) => Math.abs(v) > 1)), 'nichts auseinander');
+  const t0 = Date.now(); await page.click('#explodeToggle');
+  await page.waitForTimeout(90);
+  const mid = await api(() => window.__schnittwerk.meshPos), norm = (a) => a.reduce((s, q) => s + Math.hypot(...q), 0);
+  expect(norm(mid) > 0.5 && norm(mid) < norm(apart) - 0.5, `kein Zwischenstand der Bewegung (${norm(apart).toFixed(1)} -> ${norm(mid).toFixed(1)})`);
+  await page.waitForTimeout(700);
+  const end = await api(() => window.__schnittwerk.meshPos);
+  expect(end.every((q) => q.every((v) => Math.abs(v) < 0.05)), 'Zusammen endet nicht exakt am Platz');
+  await page.click('#explodeToggle'); await page.waitForTimeout(800);
+  const back = await api(() => window.__schnittwerk.meshPos);
+  expect(JSON.stringify(back) === JSON.stringify(apart), 'Auseinander stellt den Ausgangszustand nicht exakt her');
+  await page.evaluate(() => { window.__noExplodeAnim = true; });
+  return `Zwischenstand ${norm(mid).toFixed(1)} von ${norm(apart).toFixed(1)}`;
 });
 
 await step('Plattenansicht: zu große Teile, Verschieben mit Strg', async () => {
