@@ -22,6 +22,7 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Straight cut with a stub along a steep line (for example around a beak): the stub no longer breaks through the surface beside the line, follows the cut face with its set length and is cut where the preview shows it. Cutting such a line on a large model takes about 11 s instead of 25 s
 - Changing only the stub settings recalculates just the stub (about one second) instead of the whole selection
 - Points tool and neck finder: markers are small dots of fixed screen size
+- Exploded view: the pull of a single part is no longer saved in the project file (older files open without it), so parts no longer end up far apart or inside each other after opening a project. Changing the direction and "Apart" after "Together" start from a clean state; "Apart" with the slider at 0 moves the parts a useful distance apart
 - Exploded view: the direction menu has three entries, "Automatic (insertion direction)", "Away from the center" and "On the build plate". Projects saved with one of the removed directions open with "Automatic"
 - Contour tool: the raster starts switched off; when on, its snap points are shown and holding Alt skips it. Alt + click removes a point
 

@@ -36,7 +36,7 @@ function projectData() {
   };
   const parts = state.parts.map((p, i) => {
     const lo = meshArrays(p.m), hi = hiArrays(p), d = `teil${i + 1}/`;
-    return { name: p.name, color: p.color, conn: !!p.conn, userOff: p.userOff || null, plateOff: p.plateOff || null, pull: p.pull > 0 ? p.pull : 0, rotQ: p.rotQ || null,
+    return { name: p.name, color: p.color, conn: !!p.conn, userOff: p.userOff || null, plateOff: p.plateOff || null, rotQ: p.rotQ || null,
       lo: { pos: add(d + 'lo.pos', lo.pos), tri: add(d + 'lo.tri', lo.tri) },
       hi: hi ? { pos: add(d + 'hi.pos', hi.pos), tri: add(d + 'hi.tri', hi.tri) } : null,
       paint: p.paint ? add(d + 'farbe', p.paint) : null, jrecs: jrecsOf(p).map((e) => ({ rec: recRef(e.rec), role: e.role })) };
@@ -87,7 +87,8 @@ export async function loadProject(f) {
       const m = fromArrays(lo);
       const hi = q.hi ? { mesh: { pos: get(q.hi.pos), tri: get(q.hi.tri) }, man: null } : null;
       const paint = q.paint ? get(q.paint) : null; // same triangle order as saved
-      parts.push({ m, hi, paint, name: partName(q.name, parts.length), color: (Number(q.color) >>> 0) & 0xffffff, conn: !!q.conn, userOff: nums(q.userOff, 3), plateOff: nums(q.plateOff, 3), pull: Number(q.pull) > 0 ? Number(q.pull) : 0, rotQ: nums(q.rotQ, 4), mesh: null, _disp: r.disp ? r.disp[parts.length] : null });
+      // A single pull is a distance along a direction the view works out again, so it is not restored
+      parts.push({ m, hi, paint, name: partName(q.name, parts.length), color: (Number(q.color) >>> 0) & 0xffffff, conn: !!q.conn, userOff: nums(q.userOff, 3), plateOff: nums(q.plateOff, 3), rotQ: nums(q.rotQ, 4), mesh: null, _disp: r.disp ? r.disp[parts.length] : null });
     }
     const dowels = (Array.isArray(meta.dowels) ? meta.dowels : []).map((d) => ({ m: fromArrays({ pos: get(d.pos), tri: get(d.tri) }), count: d.count, r: d.r, label: d.label }));
     // Built-in connectors that can still be changed (older project files have none)

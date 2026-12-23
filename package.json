@@ -2,7 +2,7 @@
   "name": "schnittwerk-3d",
   "productName": "Schnittwerk 3D",
   "version": "0.1.0-beta.3",
-  "internalVersion": "10.42",
+  "internalVersion": "10.43",
   "description": "Schnittwerk 3D",
   "author": "GreenPlots3D",
   "main": "electron/main.js",

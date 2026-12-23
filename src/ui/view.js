@@ -259,7 +259,11 @@ export function applyExplode() {
   // The directions are needed at distance 0 too, so that the selected part keeps its handle (cached per layout)
   const dirs = !lay && !explodeTogether && state.parts.length > 1 ? explodeDirs(mode) : null;
   const moved = state.parts.some((p) => p.userOff || (lay && p.plateOff));
-  const tg = $('explodeToggle'); if (tg) tg.disabled = !!lay || !(gap > 0 || anyPull || explodeTogether || moved);
+  // Everything already sits in place without "Together" (slider at 0, nothing pulled or moved): the button then pulls
+  // the parts apart, so that it works right after opening a file
+  const assembled = !explodeTogether && !(gap > 0 || anyPull || moved);
+  const tg = $('explodeToggle');
+  if (tg) { tg.disabled = !!lay || (assembled && state.parts.length < 2); tg.textContent = tl(explodeTogether || assembled ? 'Auseinander' : 'Zusammen'); }
   state.parts.forEach((p, i) => {
     if (!p.center || !p.mesh) return;
     p.mesh.visible = !p.hidden && !(chop.part === p && chop.sel >= 0);
@@ -358,9 +362,21 @@ export function setupView() {
     if ($('explodeMode').value === 'plate') { plateGap = Number($('explode').value); try { localStorage.setItem('schnittwerk.plateGap', String(plateGap)); } catch { /* storage unavailable */ } }
     setExplodeTogether(false); applyExplode(); updatePlanePreview();
   };
-  $('explodeToggle').onclick = () => { const prev = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null)); setExplodeTogether(!explodeTogether); applyExplode(); updatePlanePreview(); glideFrom(prev); };
+  $('explodeToggle').onclick = () => {
+    const prev = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
+    const assembled = !explodeTogether && Number($('explode').value) <= 0 && !state.parts.some((p) => p.pull || p.userOff);
+    if (explodeTogether || assembled) {
+      // "Apart" always starts from a clean state: earlier pulls belong to directions that may have changed since, and
+      // a slider at zero would show nothing sensible
+      for (const q of state.parts) q.pull = 0;
+      if (Number($('explode').value) < 1 && $('explodeMode').value !== 'plate') $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
+    }
+    setExplodeTogether(assembled ? false : !explodeTogether); applyExplode(); updatePlanePreview(); glideFrom(prev);
+  };
   $('explodeMode').onchange = () => {
     setExplodeTogether(false);
+    // A pull is a distance along the direction of the previous mode, so it does not carry over
+    for (const q of state.parts) q.pull = 0;
     // Parts move a lot between plate view and the other views, so re-frame the camera
     if ($('explodeMode').value === 'plate') { applyExplode(); updatePlanePreview(); frameCamera(); plateStatus(); return; }
     applyExplode();

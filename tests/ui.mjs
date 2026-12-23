@@ -1201,7 +1201,8 @@ await step('Explosion: Regler greifen, Leiste bleibt stehen', async () => {
   await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
   const first = (await api(() => window.__schnittwerk.pulls)).findIndex((v) => v > 0);
   await api((i) => window.__schnittwerk.setPull(i, 0), first); await page.waitForTimeout(400);
-  expect(await page.isDisabled('#explodeToggle') && await page.isDisabled('#placesReset'), 'Knöpfe sind schon aktiv, obwohl nichts auseinander ist');
+  // "Apart" stays usable at slider 0 (it pulls the parts apart); only "all back" has nothing to do
+  expect(!(await page.isDisabled('#explodeToggle')) && await page.isDisabled('#placesReset'), 'Auseinander ausgegraut oder „Alle zurück“ aktiv, obwohl nichts auseinander ist');
   const rect = (sel) => page.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return [r.left, r.width]; });
   const bar = () => page.$eval('.viewtools', (e) => { const r = e.getBoundingClientRect(); return [r.left, r.width]; });
   const b0 = await bar(), [sl, sw] = await rect('#explode');
@@ -1365,6 +1366,13 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
   const modes = await page.$$eval('#explodeMode option', (o) => o.map((e) => e.value));
   expect(modes.join() === 'axis,center,plate', 'Richtungsmenü: ' + modes.join());
+  // a pull belongs to the direction it was made in: changing the direction mode drops it
+  await api(() => window.__schnittwerk.setPull(0, 12));
+  expect((await api(() => window.__schnittwerk.pulls))[0] === 12, 'Eigenweg nicht gesetzt');
+  await page.selectOption('#explodeMode', 'center'); await page.waitForTimeout(300);
+  expect((await api(() => window.__schnittwerk.pulls)).every((x) => x === 0), 'Eigenwege bleiben nach Richtungswechsel');
+  await page.selectOption('#explodeMode', 'axis'); await page.waitForTimeout(300);
+  await api(() => { const e = document.getElementById('explode'); e.value = 30; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(400);
   await page.evaluate(() => { window.__noExplodeAnim = false; });
   const apart = await api(() => window.__schnittwerk.meshPos);
   expect(apart.some((q) => q.some((v) => Math.abs(v) > 1)), 'nichts auseinander');
@@ -1387,6 +1395,19 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   await page.click('#explodeToggle'); await page.waitForTimeout(800);
   const back = await api(() => window.__schnittwerk.meshPos);
   expect(JSON.stringify(back) === JSON.stringify(apart), 'Auseinander stellt den Ausgangszustand nicht exakt her');
+  // "Apart" after "Together" starts clean: no old pulls, and a slider at zero gets a usable distance
+  await api(() => window.__schnittwerk.setPull(0, 9));
+  await page.click('#explodeToggle'); await page.waitForTimeout(800);
+  await api(() => { const e = document.getElementById('explode'); e.value = 0; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(300);
+  await page.click('#explodeToggle'); await page.waitForTimeout(800);
+  await page.click('#explodeToggle'); await page.waitForTimeout(800);
+  expect((await api(() => window.__schnittwerk.pulls)).every((x) => x === 0), 'Auseinander bringt alte Eigenwege zurück');
+  expect(Number(await page.$eval('#explode', (e) => e.value)) >= 3, 'Auseinander bei Regler 0 zeigt nichts');
+  // Everything in place at slider 0 (as right after opening a file): the button is active and pulls apart
+  await api(() => { const e = document.getElementById('explode'); e.value = 0; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(300);
+  expect(!(await page.$eval('#explodeToggle', (e) => e.disabled)), 'Auseinander bei Regler 0 ausgegraut');
+  await page.click('#explodeToggle'); await page.waitForTimeout(800);
+  expect(Number(await page.$eval('#explode', (e) => e.value)) >= 3 && norm(await api(() => window.__schnittwerk.meshPos)) > 1, 'Auseinander aus Ruhestellung zieht nicht auseinander');
   await page.evaluate(() => { window.__noExplodeAnim = true; });
   return `Zwischenstand ${norm(mid).toFixed(1)} von ${norm(apart).toFixed(1)}`;
 });
