@@ -32,6 +32,7 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Edit cut: the glass view ends with "Done", so the magic wand works again at once
 - Magic wand reach slider no longer jumps when moving away from "Auto"
 - Opening the connector tool after loading a new model no longer throws an error
+- Cutting around a part that was cut out earlier (an eye around its pupil, each with a stub) no longer fills the socket of the earlier part: each side of a cut is kept within the model body, and where both sides still claim the same material the selected side keeps it. Parts cut before this fix keep the filled socket and have to be cut again
 
 ### Changed (project)
 - Release workflow: started only by hand. Publishing a draft no longer starts a second build. A run stops at once with a clear message when the version already has a release, a draft or a tag

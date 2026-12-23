@@ -546,6 +546,14 @@ function cropJob(d) {
 // is shifted step by step along the direction; if it overlaps the fixed part (intersection volume), it jams at
 // that point (undercut). If straight does not work, oblique directions up to 30° are tried. Computed on the
 // original, with the fixed part trimmed to the neighbourhood.
+// Test helper: volume of the overlap of two parts and of its largest piece
+function overlapJob(d) {
+  const a = fromArrays(d.a), b = fromArrays(d.b), x = a.intersect(b), v = x.volume();
+  // the largest connected piece tells a real overlap from slivers along a shared cut face
+  let piece = 0; for (const q of x.decompose()) { piece = Math.max(piece, q.volume()); q.delete(); }
+  a.delete(); b.delete(); x.delete();
+  postMessage({ type: 'done', v, piece });
+}
 function slideCheckJob(d) {
   say(tl('Steckprüfung: bereite die Teile vor …'));
   const mov = fromArrays(d.mov), fix = fromArrays(d.fix);
@@ -901,6 +909,7 @@ onmessage = async ({ data }) => {
     if (data.job === 'joint') { jwFree(); jointJob(data); return; }
     if (data.job === 'jointRemove') { jwFree(); jointRemoveJob(data); return; }
     if (data.job === 'slideCheck') { slideCheckJob(data); return; }
+    if (data.job === 'overlap') { overlapJob(data); return; }
     if (data.job === 'crop') { cropJob(data); return; }
     if (data.job === 'export') { exportJob(data); return; }
     if (data.job === 'jointPrep') { jointPrepJob(data); return; }

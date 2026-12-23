@@ -2499,6 +2499,7 @@ export function executeRegionCut(body, T0, plan, capOpts, conn) {
     const all = plan.caps.map((c, i) => i);
     regionCapsFlush(ctx, all);
     regionCapsMain(ctx, all);
+    keepWithinBody(ctx, null);
     const Bs = splitLoose(ctx.B), A2 = dropSlivers(ctx.A);
     // If the rest falls apart (e.g. a base only held by the cut-out region), every piece becomes its own part
     return { parts: [Bs[0], A2, ...Bs.slice(1)], dowel: ctx.dowelProto, pinsTotal: ctx.pinsTotal, notes: sortNotes(ctx.notes), stubs: ctx.stubs, restPieces: Bs.length };
@@ -2596,6 +2597,44 @@ function regionCapsFlush(ctx, idxs) {
     if (S.sunk) ctx.stubs++;
     if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + (S.rect.oval ? tl('Stummel verkleinert auf {w} × {h} mm: größer passt er hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) })) : '') + (S.place && S.rect.oval && isCircle(S.place) ? ' ' + tl('Runder Stummel: das Teil kann sich in der Aufnahme drehen. Ein Oval (Breite ungleich Höhe) hält es in seiner Lage.') : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
+}
+// No part may hold material where the model was hollow before the cut. Cutting around a part that was cut out
+// earlier (an eye around its pupil) selects the walls of that part's pocket, and they reach below the cap that
+// closes the new line: the side closed with that cap then counts the pocket as solid, and the pocket is lost.
+// Such a side, and any side with material outside the body, is intersected with the body again: by winding number
+// that also undoes the inside-out pieces a cap gives where it crosses the side's own faces.
+const HOLLOW_MIN = 1e-3; // mm³: smaller pieces outside the body are boolean noise along shared faces
+function keepWithinBody(ctx, win) {
+  const body = rawM(ctx.body);
+  let inner = null, keep = null;
+  for (const side of ['A', 'B']) {
+    const cur = ctx[side], m = rawM(cur);
+    if (win && !inner) {
+      const lo = win.min.map((v) => v + 0.05), hi = win.max.map((v) => v - 0.05);
+      if (hi.some((v, k) => v <= lo[k])) return;
+      inner = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo);
+    }
+    let out = m.subtract(body);
+    if (inner) { const r = out.intersect(inner); out.delete(); out = r; }
+    const bad = out.decompose().reduce((n, q) => { const v = Math.abs(q.volume()); q.delete(); return n || v > HOLLOW_MIN; }, false);
+    out.delete();
+    if (!bad) continue;
+    // in a window the parts and the body share the box sides: outside the inner box everything is kept as it is
+    if (!keep) {
+      if (!inner) keep = body;
+      else { const b = m.boundingBox(), bb = body.boundingBox(), lo = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k]) - 1), hi = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k]) + 1); const big = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo), ring = big.subtract(inner); big.delete(); keep = body.add(ring); ring.delete(); }
+    }
+    const next = m.intersect(keep);
+    if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; }
+  }
+  // where both sides still claim the same material (next to the old pocket), the selected side keeps it
+  if (keep) {
+    const a = inner ? rawM(ctx.A).intersect(inner) : rawM(ctx.A), cur = ctx.B;
+    const next = rawM(cur).subtract(a); if (a !== rawM(ctx.A)) a.delete();
+    if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx.B = next; }
+  }
+  if (inner) inner.delete();
+  if (keep && keep !== body) keep.delete();
 }
 // Inserts, pins and connectors of the given lines
 function regionCapsMain(ctx, idxs) {
@@ -2786,6 +2825,7 @@ function localRegionCut(body, plan, capOpts, conn, ab) {
       try {
         regionCapsFlush(ctx, w.caps);
         regionCapsMain(ctx, w.caps);
+        keepWithinBody(ctx, inner);
         stubs += ctx.stubs;
         piecesA.push({ clip: cA, mesh: ctx.A.m.getMesh() }); piecesB.push({ clip: cB, mesh: ctx.B.m.getMesh() });
       } finally { ctx.A.delete(); ctx.B.delete(); bodyL.delete(); }
