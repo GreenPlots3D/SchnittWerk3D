@@ -23,6 +23,7 @@ Alle Tastenbefehle und Mausgriffe von SchnittWerk 3D und die kleinen Kniffe je W
 | <kbd>Entf</kbd> | Ausgewähltes Teil entfernen. <kbd>Strg</kbd> + <kbd>Z</kbd> holt es zurück |
 | <kbd>Esc</kbd> | Auswahl, Lasso oder Pfad verwerfen |
 | <kbd>Enter</kbd> | Linie schließen (Lasso, Pfad), Schnitt ausführen, Verbinder übernehmen |
+| <kbd>F11</kbd> | Desktop-App: Vollbild ein und aus. <kbd>Esc</kbd> beendet das Vollbild, in der Kopfleiste stehen dann „Vollbild beenden“ und ein Schließen-Knopf |
 
 <kbd>Strg</kbd> + <kbd>Z</kbd> funktioniert auch, wenn gerade ein Regler den Fokus hat. In einem Textfeld gilt dort das eigene Rückgängig des Feldes. Auf dem Mac steht <kbd>Cmd</kbd> für <kbd>Strg</kbd>.
 
@@ -67,6 +68,7 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 - Der Regler „Reichweite“ wirkt nur auf künftige Klicks. Was schon markiert ist, bleibt unverändert.
 - <kbd>Esc</kbd> löscht die Auswahl, <kbd>Strg</kbd> + <kbd>Z</kbd> holt sie zurück.
 - **Trick:** erst grob mit dem Zauberstab, dann mit dem Pinsel nacharbeiten.
+- **In Pfad umwandeln:** erst alles markieren, dann diesen Knopf. Jede Trennlinie wird ein Pfad, der Regler „Glättung“ macht die Linie weich, scharfe Ecken bleiben. Punkte ziehen, auf die Linie klicken fügt einen ein, <kbd>Alt</kbd> + Klick löscht. Ein Klick auf eine andere Linie bearbeitet diese.
 
 ### Pinsel (Taste B)
 
@@ -98,7 +100,7 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 
 - **Engstelle** <kbd>N</kbd>: auf Hals, Arm oder Fuß klicken. Das Programm findet die schmalste Stelle und schlägt Schnitte vor.
 - **Ebene** <kbd>E</kbd>: gerader Schnitt entlang X, Y oder Z, frei verschiebbar und neigbar.
-- **Kontur** <kbd>K</kbd>: Punkte in der Zeichenfläche setzen und ziehen, Rechtsklick löscht einen Punkt. Ein Klick auf den ersten Punkt schließt die Kontur. Eine offene Linie wird an beiden Enden verlängert. Das Raster (mm) hilft beim genauen Zeichnen.
+- **Kontur** <kbd>K</kbd>: Die Zeichnung zeigt das Modell aus der Richtung der 3D-Ansicht und dreht mit; der erste Punkt hält die Richtung fest (Schloss-Knopf). Punkte in der Zeichenfläche setzen und ziehen, Rechtsklick oder <kbd>Alt</kbd> + Klick löscht einen Punkt. Ein Klick auf den ersten Punkt schließt die Kontur. Eine offene Linie wird an beiden Enden verlängert. Das Raster (mm, anfangs aus) hilft beim genauen Zeichnen, mit Schritten bis 0,1 mm; gedrückte <kbd>Alt</kbd>-Taste setzt es aus. Das Mausrad zoomt zum Mauszeiger hin, die mittlere Maustaste (oder die rechte neben einem Punkt) verschiebt die Zeichnung. **Schnitttiefe begrenzen** (geschlossene Kontur): schneidet nur eine eingestellte Tiefe statt durch das ganze Modell, z. B. einen Ärmel, der mit der Jacke verschmolzen ist; zwei Griffe in der 3D-Ansicht legen Anfang und Ende fest.
 
 ### Verbinder (Taste V)
 
@@ -112,6 +114,7 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 - Gewählte Teile ziehen verschiebt sie auf der Platte, <kbd>Entf</kbd> entfernt sie.
 - Umbenennen: Doppelklick auf den Namen in der Teileliste, <kbd>Enter</kbd> bestätigt, <kbd>Esc</kbd> bricht ab.
 - <kbd>Strg</kbd> + Ziehen verschiebt ein Teil von Hand, in jedem Werkzeug außer Teile und Verbinder. <kbd>Strg</kbd> + Doppelklick bringt es an den Platz zurück, ebenso der Pfeil in der Teileliste und „Alle zurück“.
+- Am runden Griff ziehst du ein einzelnes Teil heraus. Nach einem Schnitt bewegt sich nur das neue Teil. „Zusammen“ setzt alle Teile zum Vergleichen an ihren Platz, „Auseinander“ zieht sie wieder heraus.
 
 ### Einfärben (Taste F)
 
@@ -123,3 +126,9 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 
 - Teil drehen, eine Fläche nach unten legen oder die Unterseite abflachen.
 - „Alle Teile optimal hinlegen“ legt jedes Teil in die beste Druckposition. <kbd>Strg</kbd> + <kbd>Z</kbd> macht das in einem Schritt rückgängig.
+
+### Schnitt nachträglich ändern
+
+- Nach dem Schnitt bleibt die Karte „Schnitt bearbeiten“ offen. Schnittart, Stummel (Länge, Wandwinkel, Größe, Neigung, Form) und Einsatztiefe lassen sich noch ändern, beide Teile werden neu geschnitten. „Fertig“ oder der nächste Bearbeitungsschritt macht den Schnitt fest.
+- Bei den Stummelformen „rund“ und „Rechteck mit runden Ecken“ verschiebst, vergrößerst und drehst du den Stummel mit Griffen direkt in der Ansicht. Beim Ziehen zeigt die grüne Fläche, wo er Platz hat.
+- Solange die Stummel-Einstellungen offen sind, wird das Modell glasig, damit du den Stummel im Inneren siehst. Den Stummel eines geraden Schnitts kannst du seitlich und nach oben oder unten verschieben, „Mittig ausrichten“ setzt ihn zurück.

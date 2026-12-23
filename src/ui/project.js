@@ -22,7 +22,7 @@ import { tl, tln, tlNum, locale } from '../i18n.js';
 // data (working mesh, for large models also the full-resolution original, colouring). Packing and unpacking run
 // in the worker, so the window stays responsive. The undo history is not saved.
 const PROJ_FORMAT = 'schnittwerk-projekt', PROJ_VERSION = 1;
-const PROJ_FIELDS = ['connKey', 'connAutoSize', 'jointNum', 'wandGuard', 'wandTol', 'brushSize', 'follow', 'snapEdge', 'smoothCut', 'cutFace', 'cutDepth', 'cutAngle', 'cutTiltF', 'cutTiltS', 'cutShape', 'cutSize', 'chopConn', 'pickRadius', 'closed', 'gap', 'dtTeeth', 'dtDepth', 'jointGhost', 'explodeMode', 'explode', 'maxTri', 'splitBodies', 'bvx', 'bvy', 'bvz', 'bvMargin', 'printer'];
+const PROJ_FIELDS = ['connKey', 'connAutoSize', 'jointNum', 'wandGuard', 'wandTol', 'brushSize', 'follow', 'snapEdge', 'smoothCut', 'cutFace', 'cutDepth', 'cutAngle', 'cutTiltF', 'cutTiltS', 'cutShape', 'cutSize', 'cutShiftS', 'cutShiftV', 'cutRectW', 'cutRectH', 'cutRectRot', 'chopConn', 'pickRadius', 'closed', 'gap', 'dtTeeth', 'dtDepth', 'jointGhost', 'explodeMode', 'explode', 'maxTri', 'splitBodies', 'bvx', 'bvy', 'bvz', 'bvMargin', 'printer'];
 function projectData() {
   const files = {}, add = (name, arr) => { files[name] = arr; return name; };
   // Built-in connectors that can still be changed: settings, zone and the material before, once per record
@@ -87,6 +87,7 @@ export async function loadProject(f) {
       const m = fromArrays(lo);
       const hi = q.hi ? { mesh: { pos: get(q.hi.pos), tri: get(q.hi.tri) }, man: null } : null;
       const paint = q.paint ? get(q.paint) : null; // same triangle order as saved
+      // A single pull is a distance along a direction the view works out again, so it is not restored
       parts.push({ m, hi, paint, name: partName(q.name, parts.length), color: (Number(q.color) >>> 0) & 0xffffff, conn: !!q.conn, userOff: nums(q.userOff, 3), plateOff: nums(q.plateOff, 3), rotQ: nums(q.rotQ, 4), mesh: null, _disp: r.disp ? r.disp[parts.length] : null });
     }
     const dowels = (Array.isArray(meta.dowels) ? meta.dowels : []).map((d) => ({ m: fromArrays({ pos: get(d.pos), tri: get(d.tri) }), count: d.count, r: d.r, label: d.label }));

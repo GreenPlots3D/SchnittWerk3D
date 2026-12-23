@@ -733,6 +733,15 @@ export function planRegionCut(T0, lab, opts = {}) {
   if ((opts.flush || opts.face === 'plane') && T0.cen) attachSupport(T0, plan, opts);
   return plan;
 }
+// The stub of a planned cut worked out again with new settings (the selection and its separation lines stay)
+export function restubPlan(T0, plan, opts) {
+  for (const cap of plan.caps) {
+    if (cap.flush) cap.pf = cap.pf0;
+    cap.flush = null; cap.columnCut = false; cap.flushTris = cap.flushLine = cap.flushTop = cap.flushSolid = null;
+  }
+  if ((opts.flush || opts.face === 'plane') && T0.cen) attachSupport(T0, plan, opts);
+  return plan;
+}
 // Straight strokes of the path tool. Each stroke from A to B lies in the plane through A and B that stands upright
 // on the surface (normal n, see pathPlaneNormal). Every line vertex near a stroke is moved within its tangent plane
 // onto that plane, as far as no triangle around it flips; the vertex nearest to a point set by hand is moved onto
@@ -841,6 +850,12 @@ function closestOnTri(p, a, b, c) {
   const x = add(add(mul(a, u), mul(b, v)), mul(c, w));
   return { x, d: len(sub(x, p)) };
 }
+// Agreement of two selections on a mesh, weighted by face area: shared area over joint area (0..1)
+export function labelOverlap(T, a, b) {
+  let both = 0, any = 0;
+  for (let f = 0; f < T.nT; f++) { if (!a[f] && !b[f]) continue; const w = T.area ? T.area[f] : 1; any += w; if (a[f] && b[f]) both += w; }
+  return any > 0 ? both / any : 1;
+}
 export function splitAlongPaths(T, paths) {
   const P0 = T.pos, nV0 = P0.length / 3, VF = vertexFaces(T);
   const P = (v) => (v < nV0 ? [P0[v * 3], P0[v * 3 + 1], P0[v * 3 + 2]] : extra[v - nV0]);
@@ -855,6 +870,39 @@ export function splitAlongPaths(T, paths) {
     const id = addV(add(P(a), mul(sub(P(b), P(a)), u))); l.push({ u: uu, id }); return id;
   };
   const piece = (f, ids) => { let l = pieces.get(f); if (!l) pieces.set(f, (l = [])); l.push(ids); };
+  // every path as its pieces in order: { a, b, f } runs from vertex a to vertex b through face f (f < 0: along an
+  // edge of the mesh)
+  const segsOf = [];
+  let rough = 0;
+  // Shortest way along the edges of the mesh from a corner of face A.f to a corner of face B.f, near the two points
+  const edgeRoute = (A, B) => {
+    const mid = mul(add(A.x, B.x), 0.5), reach = Math.max(3 * len(sub(B.x, A.x)), 16 * (T.refLen || 0)) + 1e-9;
+    const dist = new Map(), prev = new Map(), done = new Set(), heap = [];
+    // binary heap of [distance, vertex]
+    const up = (i) => { while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    const push = (v, d, from) => { if (dist.has(v) && dist.get(v) <= d) return; dist.set(v, d); prev.set(v, from); heap.push([d, v]); up(heap.length - 1); };
+    for (let k = 0; k < 3; k++) { const v = T.tri[A.f * 3 + k]; push(v, len(sub(P(v), A.x)), -1); }
+    const goal = new Map(); for (let k = 0; k < 3; k++) { const v = T.tri[B.f * 3 + k]; goal.set(v, len(sub(P(v), B.x))); }
+    let best = -1, bd = Infinity;
+    for (let it = 0; heap.length && it < 200000; it++) {
+      const [d, v] = pop();
+      if (done.has(v) || d > dist.get(v)) continue; done.add(v);
+      if (d >= bd) break;
+      if (goal.has(v) && d + goal.get(v) < bd) { bd = d + goal.get(v); best = v; }
+      for (let i = VF.off[v]; i < VF.off[v + 1]; i++) {
+        const f = VF.f[i];
+        for (let k = 0; k < 3; k++) {
+          const w = T.tri[f * 3 + k]; if (w === v || done.has(w)) continue;
+          if (len(sub(P(w), mid)) > reach) continue;
+          push(w, d + len(sub(P(w), P(v))), v);
+        }
+      }
+    }
+    if (best < 0) return null;
+    const out = []; for (let v = best; v >= 0; v = prev.get(v)) out.push(v);
+    return out.reverse();
+  };
   // A point set by hand lies on the planes of both strokes that meet there. On the mesh it goes where the line
   // common to both planes (the view ray when both strokes are straight on the screen) meets the surface, so both
   // strokes start and end exactly in it; otherwise at the nearest point of the surface.
@@ -882,12 +930,11 @@ export function splitAlongPaths(T, paths) {
     const n = path.pts.length; if (n < 3 || !path.nrm || path.nrm.some((q) => !q)) return null;
     const corners = path.pts.map((p, i) => locate(p, path.nrm[(i + n - 1) % n].slice(0, 3), path.nrm[i].slice(0, 3))); if (corners.some((c) => !c)) return null;
     const cid = corners.map((c) => addV(c.x));
-    const loop = [];
+    const segs = []; segsOf.push(segs);
     for (let i = 0; i < n; i++) {
       const A = corners[i], B = corners[(i + 1) % n], nr = path.nrm[i].slice(0, 3), a = A.x, ab = sub(B.x, a), L2 = dot(ab, ab);
       const dist = (v) => dot(sub(P(v), a), nr) || 1e-15;
-      loop.push(cid[i]);
-      if (A.f === B.f) { piece(A.f, [cid[i], cid[(i + 1) % n]]); continue; }
+      if (A.f === B.f) { segs.push({ a: cid[i], b: cid[(i + 1) % n], f: A.f }); continue; }
       // Walk from A's face to B's face along the section of the surface with the plane (nr through a). Nothing is
       // recorded unless B is reached.
       const walk = (nr, forward) => {
@@ -918,20 +965,110 @@ export function splitAlongPaths(T, paths) {
         const sn = add(fn(A.f), fn(B.f)), nr2 = norm(cross(ab, sn));
         if (len(nr2) > 0.5) r = walk(nr2, true) || walk(nr2, false);
       }
-      if (!r) return null;
+      if (!r) {
+        // Still no connected section (e.g. the stroke runs over a sharp rim): only this stroke follows the
+        // triangle edges between the two points, the rest of the line stays exact
+        const via = edgeRoute(A, B);
+        if (!via) return null;
+        rough++;
+        segs.push({ a: cid[i], b: via[0], f: A.f });
+        for (let j = 0; j + 1 < via.length; j++) segs.push({ a: via[j], b: via[j + 1], f: -1 });
+        segs.push({ a: via[via.length - 1], b: cid[(i + 1) % n], f: B.f });
+        continue;
+      }
       const ids = r.cs.map((c) => edgePoint(c.p, c.q, c.u));
-      r.fs.forEach((f, j) => piece(f, [j ? ids[j - 1] : cid[i], ids[j]]));
-      piece(B.f, [ids[ids.length - 1], cid[(i + 1) % n]]);
-      for (const id of ids) loop.push(id);
+      r.fs.forEach((f, j) => segs.push({ a: j ? ids[j - 1] : cid[i], b: ids[j], f }));
+      segs.push({ a: ids[ids.length - 1], b: cid[(i + 1) % n], f: B.f });
     }
-    const clean = loop.filter((v, i) => v !== loop[(i + 1) % loop.length]);
-    loops.push(clean);
   }
-  // Split every face the strokes pass through: its outline with the new edge points, cut along the chords
   const interior = (id) => id >= nV0 && !edgeOf.has(id);
   const edgeOf = new Map(); for (const [k, l] of edgePts) for (const e of l) edgeOf.set(e.id, k);
-  const newTri = [], parent = [], drop = new Set(pieces.keys());
-  for (const [f, list] of pieces) {
+  const ringOf = (f) => {
+    const tv = [T.tri[f * 3], T.tri[f * 3 + 1], T.tri[f * 3 + 2]], ring = [];
+    for (let k = 0; k < 3; k++) {
+      const a = tv[k], b = tv[(k + 1) % 3]; ring.push(a);
+      const l = (edgePts.get(ekey(a, b)) || []).map((e) => ({ id: e.id, u: a < b ? e.u : 1 - e.u })).sort((x, y) => x.u - y.u);
+      for (const e of l) ring.push(e.id);
+    }
+    return ring;
+  };
+  // A line that turns sharply right at a corner of a triangle can leave the triangle and come back into it, its
+  // two passes crossing each other by a tiny amount; a point dragged across the line makes it cross itself too.
+  // The smaller loop is taken out of the line (it runs straight through the triangle there), so the split does not
+  // fail for the whole line because of one spot. Loops larger than a triangle are counted for a hint.
+  let loopsCut = 0;
+  const touched = new Set(); for (const segs of segsOf) for (const sg of segs) if (sg.f >= 0) touched.add(sg.f);
+  for (let round = 0; round < 64 && untangle(); round++);
+  function untangle() {
+    // a path that passes through the same point twice (two crossings of an edge at the same spot) leaves a loop
+    // between the two passes: the shorter part goes
+    for (const segs of segsOf) {
+      const m = segs.length, first = new Map();
+      for (let k = 0; k < m; k++) {
+        const v = segs[k].a, k0 = first.get(v);
+        if (k0 === undefined) { first.set(v, k); continue; }
+        let L1 = 0, L2 = 0; for (let j = 0; j < m; j++) { const l = len(sub(P(segs[j].a), P(segs[j].b))); if (j >= k0 && j < k) L1 += l; else L2 += l; }
+        const inner = L1 <= L2;
+        if (Math.min(L1, L2) > (L1 + L2) / 3) continue;
+        if (Math.min(L1, L2) > 2 * (T.refLen || 0)) loopsCut++;
+        const keep = inner ? [...segs.slice(0, k0), ...segs.slice(k)] : segs.slice(k0, k);
+        segs.length = 0; for (const sg of keep) segs.push(sg);
+        return true;
+      }
+    }
+    const byFace = new Map();
+    segsOf.forEach((segs, pi) => segs.forEach((sg, k) => { if (sg.f < 0) return; let l = byFace.get(sg.f); if (!l) byFace.set(sg.f, (l = [])); l.push({ pi, k0: k, k1: k, a: sg.a, b: sg.b }); }));
+    for (const [f, list] of byFace) {
+      if (list.length < 2) continue;
+      // join pieces that meet at a point set by hand (consecutive pieces of one path)
+      const ch = list.map((x) => ({ ...x }));
+      for (let changed = true; changed;) {
+        changed = false;
+        for (let i = 0; i < ch.length && !changed; i++) for (let j = 0; j < ch.length && !changed; j++) {
+          if (i === j || ch[i].pi !== ch[j].pi || ch[i].b !== ch[j].a || !interior(ch[j].a)) continue;
+          ch[i].b = ch[j].b; ch[i].k1 = ch[j].k1; ch.splice(j, 1); changed = true;
+        }
+      }
+      if (ch.length < 2) continue;
+      const ring = ringOf(f), at = new Map(ring.map((v, i) => [v, i]));
+      for (let i = 0; i < ch.length; i++) for (let j = i + 1; j < ch.length; j++) {
+        const x = ch[i], y = ch[j];
+        if (x.pi !== y.pi || !at.has(x.a) || !at.has(x.b) || !at.has(y.a) || !at.has(y.b)) continue;
+        const lo = Math.min(at.get(x.a), at.get(x.b)), hi = Math.max(at.get(x.a), at.get(x.b));
+        const inside = (v) => at.get(v) > lo && at.get(v) < hi;
+        if (inside(y.a) === inside(y.b) || y.a === x.a || y.a === x.b || y.b === x.a || y.b === x.b) continue;
+        if (prune(f, x, y)) return true;
+      }
+    }
+    return false;
+  }
+  // Remove the shorter of the two stretches between the crossing passes x and y through face f, if it is small
+  function prune(f, x, y) {
+    const segs = segsOf[x.pi], m = segs.length, len3 = (a, b) => len(sub(P(a), P(b)));
+    const stretch = (from, to) => { let L = 0, c = 0; for (let k = from; k !== to; k = (k + 1) % m) { L += len3(segs[k].a, segs[k].b); if (++c > m) break; } return { L, c }; };
+    // inner stretch after x up to y, and after y around to x
+    const s1 = stretch((x.k1 + 1) % m, y.k0), s2 = stretch((y.k1 + 1) % m, x.k0);
+    const [first, second, st] = s1.L <= s2.L ? [x, y, s1] : [y, x, s2];
+    const tv = [T.tri[f * 3], T.tri[f * 3 + 1], T.tri[f * 3 + 2]];
+    const size = Math.max(len3(tv[0], tv[1]), len3(tv[1], tv[2]), len3(tv[2], tv[0]));
+    const total = stretch(0, m - 1).L + len3(segs[m - 1].a, segs[m - 1].b);
+    if (st.c > m / 2 || st.L > total / 3) return false;
+    if (st.L > 2 * size) loopsCut++;
+    const out = [];
+    for (let k = (second.k1 + 1) % m, c = 0; k !== first.k0 && c < m; k = (k + 1) % m, c++) out.push(segs[k]);
+    out.push({ a: segs[first.k0].a, b: segs[second.k1].b, f });
+    segs.length = 0; for (const sg of out) segs.push(sg);
+    return true;
+  }
+  for (const segs of segsOf) {
+    for (const sg of segs) if (sg.f >= 0 && sg.a !== sg.b) piece(sg.f, [sg.a, sg.b]);
+    const loop = segs.map((sg) => sg.a);
+    loops.push(loop.filter((v, i) => v !== loop[(i + 1) % loop.length]));
+  }
+  // Split every face the strokes pass through: its outline with the new edge points, cut along the chords
+  const newTri = [], parent = [], drop = new Set([...touched, ...pieces.keys()]);
+  for (const f of drop) {
+    const list = pieces.get(f) || [];
     // join pieces that meet at a point set by hand into one chord from edge to edge
     let chords = list.map((x) => x.slice());
     for (let changed = true; changed;) {
@@ -942,11 +1079,14 @@ export function splitAlongPaths(T, paths) {
       }
     }
     if (chords.some((ch) => interior(ch[0]) || interior(ch[ch.length - 1]))) return null;
-    const tv = [T.tri[f * 3], T.tri[f * 3 + 1], T.tri[f * 3 + 2]], ring = [];
-    for (let k = 0; k < 3; k++) {
-      const a = tv[k], b = tv[(k + 1) % 3]; ring.push(a);
-      const l = (edgePts.get(ekey(a, b)) || []).map((e) => ({ id: e.id, u: a < b ? e.u : 1 - e.u })).sort((x, y) => x.u - y.u);
-      for (const e of l) ring.push(e.id);
+    const tv = [T.tri[f * 3], T.tri[f * 3 + 1], T.tri[f * 3 + 2]], ring = ringOf(f);
+    if (!chords.length) {
+      // no line through it any more (a loop taken out), only points on its edges: a fan around its centre, so no
+      // flat triangles appear along the edges
+      if (ring.length === 3) { newTri.push(tv[0], tv[1], tv[2]); parent.push(f); continue; }
+      const c = addV(mul(add(add(P(tv[0]), P(tv[1])), P(tv[2])), 1 / 3));
+      for (let i = 0; i < ring.length; i++) { newTri.push(ring[i], ring[(i + 1) % ring.length], c); parent.push(f); }
+      continue;
     }
     let polys = [ring];
     for (const ch of chords) {
@@ -975,7 +1115,7 @@ export function splitAlongPaths(T, paths) {
   for (let i = 0; i < parent.length; i++, j++) { tri[j * 3] = newTri[i * 3]; tri[j * 3 + 1] = newTri[i * 3 + 1]; tri[j * 3 + 2] = newTri[i * 3 + 2]; par[j] = parent[i]; }
   const pos = new Float32Array((nV0 + extra.length) * 3); pos.set(P0.length === pos.length ? P0 : P0);
   extra.forEach((x, i) => { pos[(nV0 + i) * 3] = x[0]; pos[(nV0 + i) * 3 + 1] = x[1]; pos[(nV0 + i) * 3 + 2] = x[2]; });
-  return { pos, tri, parent: par, loops };
+  return { pos, tri, parent: par, loops, loopsCut, rough };
 }
 function pathPlanes(paths) {
   const planes = [];
@@ -1089,35 +1229,261 @@ export function brushDistance(brushes, reach) {
   const list = [];
   for (const b of brushes || []) {
     const S = b && b.stamps; if (!S || !S.length || !(b.r > 0)) continue;
-    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], e = b.r + reach;
-    for (const p of S) for (let k = 0; k < 3; k++) { if (p[k] - e < mn[k]) mn[k] = p[k] - e; if (p[k] + e > mx[k]) mx[k] = p[k] + e; }
-    list.push({ S, r: b.r, sub: b.op === 'sub', mn, mx });
+    list.push({ f: strokeField(S, b.r, reach), sub: b.op === 'sub' });
   }
   if (!list.length) return null;
   const grad = [0, 0, 1];
   const fn = (x, y, z) => {
     let phi = null;
     for (const b of list) {
-      if (x < b.mn[0] || y < b.mn[1] || z < b.mn[2] || x > b.mx[0] || y > b.mx[1] || z > b.mx[2]) continue;
-      const S = b.S, n = S.length; let best = Infinity, cx = 0, cy = 0, cz = 0;
-      for (let i = 0; i < n; i++) {
-        const a = S[i], c = S[Math.min(i + 1, n - 1)];
-        const ux = c[0] - a[0], uy = c[1] - a[1], uz = c[2] - a[2], L2 = ux * ux + uy * uy + uz * uz;
-        let t = L2 > 0 ? ((x - a[0]) * ux + (y - a[1]) * uy + (z - a[2]) * uz) / L2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const px = a[0] + ux * t, py = a[1] + uy * t, pz = a[2] + uz * t, dd = (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2;
-        if (dd < best) { best = dd; cx = px; cy = py; cz = pz; }
-      }
-      const dist = Math.sqrt(best), d = dist - b.r; if (d > reach) continue;
+      const d = b.f(x, y, z); if (d === null) continue;
       const s = b.sub ? -d : d;
       if (phi === null || (b.sub ? s > phi : s < phi)) {
-        phi = s; const k = (b.sub ? -1 : 1) / (dist || 1);
-        grad[0] = (x - cx) * k; grad[1] = (y - cy) * k; grad[2] = (z - cz) * k;
+        phi = s; const c = b.f.c, k = (b.sub ? -1 : 1) / (b.f.dist || 1);
+        grad[0] = (x - c[0]) * k; grad[1] = (y - c[1]) * k; grad[2] = (z - c[2]) * k;
       }
     }
     return phi;
   };
   fn.grad = grad;
   return fn;
+}
+// Distance from a point to one brush stroke minus its radius: negative inside the painted band, positive
+// outside, null farther than reach outside the edge. The stroke is a chain of capsules through its brush points;
+// every segment is entered in the cells of a grid that its padded box touches, so a lookup only checks the
+// segments of one cell. After a call, fn.c holds the closest point on the stroke and fn.dist the distance to it.
+export function strokeField(stamps, r, reach) {
+  const e = r + reach, n0 = stamps.length;
+  // cells a third of the reach: a segment is entered in more cells, a lookup finds fewer segments
+  let sl = 0; for (let i = 1; i < n0; i++) sl += Math.hypot(stamps[i][0] - stamps[i - 1][0], stamps[i][1] - stamps[i - 1][1], stamps[i][2] - stamps[i - 1][2]);
+  const cs = Math.max(e / 3, n0 > 1 ? sl / (n0 - 1) : 0, 1e-6);
+  const key = (i, j, k) => ((i * 73856093) ^ (j * 19349663) ^ (k * 83492791)) | 0;
+  const cells = new Map(), wide = [];
+  // Segments are entered as the stroke grows (a stroke still being painted gets new brush points); the last
+  // segment of the previous state is entered again because it ended in a single point
+  let done = 0;
+  const register = () => {
+    const n = stamps.length;
+    for (let i = Math.max(0, done - 1); i < n; i++) {
+      const a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
+      const lo = [0, 1, 2].map((k) => Math.floor((Math.min(a[k], b[k]) - e) / cs)), hi = [0, 1, 2].map((k) => Math.floor((Math.max(a[k], b[k]) + e) / cs));
+      if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 512) { wide.push(i); continue; }
+      for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) {
+        const kk = key(x, y, z); let c = cells.get(kk); if (!c) { c = []; cells.set(kk, c); } if (c[c.length - 1] !== i) c.push(i);
+      }
+    }
+    done = n;
+  };
+  register();
+  const c = [0, 0, 0];
+  const seg = (i, x, y, z, best) => {
+    const n = stamps.length, a = stamps[i], b = stamps[Math.min(i + 1, n - 1)];
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], L2 = ux * ux + uy * uy + uz * uz;
+    let t = L2 > 0 ? ((x - a[0]) * ux + (y - a[1]) * uy + (z - a[2]) * uz) / L2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const px = a[0] + ux * t, py = a[1] + uy * t, pz = a[2] + uz * t, dd = (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2;
+    if (dd < best) { c[0] = px; c[1] = py; c[2] = pz; return dd; }
+    return best;
+  };
+  const fn = (x, y, z) => {
+    if (stamps.length !== done) register();
+    let best = Infinity;
+    const list = cells.get(key(Math.floor(x / cs), Math.floor(y / cs), Math.floor(z / cs)));
+    if (list) for (let j = 0; j < list.length; j++) best = seg(list[j], x, y, z, best);
+    for (let j = 0; j < wide.length; j++) best = seg(wide[j], x, y, z, best);
+    if (best === Infinity) return null;
+    const dist = Math.sqrt(best), d = dist - r;
+    if (d > reach) return null;
+    fn.dist = dist; return d;
+  };
+  fn.c = c; fn.dist = 0;
+  return fn;
+}
+// Exact display of the selection inside one triangle with brush strokes on top: the triangle is divided into a
+// regular grid of small triangles about h in size, a signed value is sampled at the grid points (negative =
+// selected: the base label, then each stroke added or cut away) and every small triangle is clipped where the
+// value crosses zero. Selected parts go into fill (positions and normals, lifted along the normal), the edge into
+// line. Triangles the edge does not come near are taken whole or not at all.
+export function strokePatch(T, f, vn, strokes, baseIn, h, lift, liftLine, fill, line) {
+  const BIG = 1e9;
+  const val = (x, y, z) => {
+    let v = baseIn ? -BIG : BIG;
+    for (const s of strokes) { let d = s.f(x, y, z); if (d === null) continue; v = s.sub ? Math.max(v, -d) : Math.min(v, d); }
+    return v;
+  };
+  const ia = T.tri[f * 3], ib = T.tri[f * 3 + 1], ic = T.tri[f * 3 + 2], P = T.pos;
+  const A = [P[ia * 3], P[ia * 3 + 1], P[ia * 3 + 2]], B = [P[ib * 3], P[ib * 3 + 1], P[ib * 3 + 2]], C = [P[ic * 3], P[ic * 3 + 1], P[ic * 3 + 2]];
+  const NA = [vn[ia * 3], vn[ia * 3 + 1], vn[ia * 3 + 2]], NB = [vn[ib * 3], vn[ib * 3 + 1], vn[ib * 3 + 2]], NC = [vn[ic * 3], vn[ic * 3 + 1], vn[ic * 3 + 2]];
+  const L = Math.sqrt(Math.max(dist2(A, B), dist2(B, C), dist2(C, A)));
+  const push = (out, p, nr, l) => { out.push(p[0] + nr[0] * l, p[1] + nr[1] * l, p[2] + nr[2] * l); };
+  const vc = val((A[0] + B[0] + C[0]) / 3, (A[1] + B[1] + C[1]) / 3, (A[2] + B[2] + C[2]) / 3);
+  if (Math.abs(vc) >= 1.5 * L) {
+    if (vc < 0) for (const [p, nr] of [[A, NA], [B, NB], [C, NC]]) { push(fill.pos, p, nr, lift); fill.nrm.push(...nr); }
+    return;
+  }
+  const n = Math.max(1, Math.min(32, Math.ceil(L / h)));
+  // grid points (i, j) with i + j <= n: A + (B - A) i / n + (C - A) j / n
+  const id = (i, j) => (j * (2 * n + 3 - j)) / 2 + i;
+  const np = ((n + 1) * (n + 2)) / 2, gp = new Float64Array(np * 3), gn = new Float64Array(np * 3), gv = new Float64Array(np);
+  for (let j = 0; j <= n; j++) for (let i = 0; i + j <= n; i++) {
+    const u = i / n, w = j / n, k = id(i, j);
+    for (let q = 0; q < 3; q++) { gp[k * 3 + q] = A[q] + (B[q] - A[q]) * u + (C[q] - A[q]) * w; gn[k * 3 + q] = NA[q] * (1 - u - w) + NB[q] * u + NC[q] * w; }
+    const ln = Math.hypot(gn[k * 3], gn[k * 3 + 1], gn[k * 3 + 2]) || 1; gn[k * 3] /= ln; gn[k * 3 + 1] /= ln; gn[k * 3 + 2] /= ln;
+    gv[k] = val(gp[k * 3], gp[k * 3 + 1], gp[k * 3 + 2]);
+  }
+  const pt = (k) => [gp[k * 3], gp[k * 3 + 1], gp[k * 3 + 2]], nm = (k) => [gn[k * 3], gn[k * 3 + 1], gn[k * 3 + 2]];
+  const cut = (a, b) => { const t = gv[a] / (gv[a] - gv[b]), p = pt(a), q = pt(b), m = nm(a), o = nm(b); return [[p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t], [m[0] + (o[0] - m[0]) * t, m[1] + (o[1] - m[1]) * t, m[2] + (o[2] - m[2]) * t]]; };
+  const tri = (a, b, c) => {
+    const ins = [gv[a] < 0, gv[b] < 0, gv[c] < 0], k = ins[0] + ins[1] + ins[2];
+    if (!k) return;
+    const vs = [a, b, c];
+    if (k === 3) { for (const v of vs) { push(fill.pos, pt(v), nm(v), lift); fill.nrm.push(...nm(v)); } return; }
+    // rotate so that the odd corner comes first
+    let r0 = 0; for (let q = 0; q < 3; q++) if (ins[q] === (k === 1)) r0 = q;
+    const o = vs[r0], p1 = vs[(r0 + 1) % 3], p2 = vs[(r0 + 2) % 3], e1 = cut(o, p1), e2 = cut(o, p2);
+    const poly = k === 1 ? [[pt(o), nm(o)], e1, e2] : [e2, e1, [pt(p1), nm(p1)], [pt(p2), nm(p2)]];
+    for (let q = 1; q + 1 < poly.length; q++) for (const [p, nr] of [poly[0], poly[q], poly[q + 1]]) { push(fill.pos, p, nr, lift); fill.nrm.push(...nr); }
+    push(line, e1[0], e1[1], liftLine); push(line, e2[0], e2[1], liftLine);
+  };
+  for (let j = 0; j < n; j++) for (let i = 0; i + j < n; i++) {
+    tri(id(i, j), id(i + 1, j), id(i, j + 1));
+    if (i + j + 1 < n) tri(id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+  }
+}
+function dist2(a, b) { return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2; }
+// Split the triangles of a zone so that the edges of brush strokes become real mesh edges: near an edge the
+// triangles are bisected (longest edge first) down to about h, then every mesh edge the stroke edge crosses is
+// split exactly at the crossing. Only the zone is refined; a triangle outside it that shares a split edge is
+// split along with it, so the mesh stays closed. The shape does not change (new points lie on old edges).
+// strokes: [{ f: strokeField, mask: Uint8Array per triangle of T or null }]. Returns the new vertices, the
+// triangles of the zone and of its neighbours (or of the whole mesh with o.full), each with its parent triangle.
+export function splitAlongStrokes(T, zone, strokes, o = {}) {
+  const nV0 = T.pos.length / 3, P0 = T.pos, h = Math.max(o.h || T.refLen || 1, 1e-6), maxTris = o.maxTris || 4e6, vn0 = o.normals || null;
+  const NP = [], NN = [];
+  const px = (v) => (v < nV0 ? P0[v * 3] : NP[(v - nV0) * 3]), py = (v) => (v < nV0 ? P0[v * 3 + 1] : NP[(v - nV0) * 3 + 1]), pz = (v) => (v < nV0 ? P0[v * 3 + 2] : NP[(v - nV0) * 3 + 2]);
+  const nrm = (v, k) => (v < nV0 ? vn0[v * 3 + k] : NN[(v - nV0) * 3 + k]);
+  const len2 = (a, b) => (px(a) - px(b)) ** 2 + (py(a) - py(b)) ** 2 + (pz(a) - pz(b)) ** 2;
+  const lt = [], par = [], inz = [], alive = [], edges = new Map();
+  const ek = (a, b) => (a < b ? a * 67108864 + b : b * 67108864 + a);
+  const link = (id, a, b) => { const k = ek(a, b); const l = edges.get(k); if (l) l.push(id); else edges.set(k, [id]); };
+  const unlink = (id, a, b) => { const k = ek(a, b), l = edges.get(k); if (!l) return; const i = l.indexOf(id); if (i >= 0) l.splice(i, 1); if (!l.length) edges.delete(k); };
+  const add = (a, b, c, p, z) => { const id = alive.length; lt.push(a, b, c); par.push(p); inz.push(z); alive.push(1); link(id, a, b); link(id, b, c); link(id, c, a); return id; };
+  const kill = (id) => { alive[id] = 0; const a = lt[id * 3], b = lt[id * 3 + 1], c = lt[id * 3 + 2]; unlink(id, a, b); unlink(id, b, c); unlink(id, c, a); };
+  // Only triangles a stroke edge passes near are refined; triangles well inside or outside a stroke stay whole.
+  // They and every triangle sharing an edge with them are edited, the rest of the zone is passed on as it is.
+  const near = new Uint8Array(T.nT), zl = [], nl = [];
+  for (let f = 0; f < T.nT; f++) if (zone[f]) zl.push(f);
+  for (const f of zl) {
+    const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2];
+    const L = Math.sqrt(Math.max(len2(a, b), len2(b, c), len2(c, a))), x = T.cen[f * 3], y = T.cen[f * 3 + 1], z = T.cen[f * 3 + 2];
+    for (const s of strokes) { if (s.mask && !s.mask[f]) continue; const d = s.f(x, y, z); if (d !== null && Math.abs(d) < 1.5 * L) { near[f] = 1; nl.push(f); break; } }
+  }
+  const mine = new Int32Array(T.nT).fill(-1);
+  for (const f of nl) for (const g of [f, T.nbr[f * 3], T.nbr[f * 3 + 1], T.nbr[f * 3 + 2]]) if (g >= 0 && mine[g] < 0) mine[g] = add(T.tri[g * 3], T.tri[g * 3 + 1], T.tri[g * 3 + 2], g, near[g]);
+  const newVert = (a, b, t) => {
+    const v = nV0 + NP.length / 3;
+    NP.push(px(a) + (px(b) - px(a)) * t, py(a) + (py(b) - py(a)) * t, pz(a) + (pz(b) - pz(a)) * t);
+    if (vn0) { const n = [0, 1, 2].map((k) => nrm(a, k) * (1 - t) + nrm(b, k) * t), l = Math.hypot(...n) || 1; NN.push(n[0] / l, n[1] / l, n[2] / l); }
+    return v;
+  };
+  // Split edge a-b at vertex m in every triangle that has it; returns the new triangles
+  const splitEdge = (a, b, m) => {
+    const l = edges.get(ek(a, b)); if (!l) return [];
+    const out = [];
+    for (const id of l.slice()) {
+      const t = [lt[id * 3], lt[id * 3 + 1], lt[id * 3 + 2]], p = par[id], z = inz[id];
+      kill(id);
+      out.push(add(...t.map((v) => (v === b ? m : v)), p, z), add(...t.map((v) => (v === a ? m : v)), p, z));
+    }
+    return out;
+  };
+  const counts = (id, s) => !s.mask || s.mask[par[id]];
+  const longest = (id) => {
+    const a = lt[id * 3], b = lt[id * 3 + 1], c = lt[id * 3 + 2], e0 = len2(a, b), e1 = len2(b, c), e2 = len2(c, a);
+    return e0 >= e1 && e0 >= e2 ? [a, b] : e1 >= e2 ? [b, c] : [c, a];
+  };
+  // 1. bisect triangles the stroke edge passes near, until they are about h small
+  const queue = []; for (let id = 0; id < alive.length; id++) if (inz[id]) queue.push(id);
+  while (queue.length && alive.length < maxTris) {
+    const id = queue.pop(); if (!alive[id]) continue;
+    const a = lt[id * 3], b = lt[id * 3 + 1], c = lt[id * 3 + 2];
+    const e0 = len2(a, b), e1 = len2(b, c), e2 = len2(c, a), L2 = Math.max(e0, e1, e2);
+    if (L2 <= h * h) continue;
+    const L = Math.sqrt(L2), cx = (px(a) + px(b) + px(c)) / 3, cy = (py(a) + py(b) + py(c)) / 3, cz = (pz(a) + pz(b) + pz(c)) / 3;
+    let near = false;
+    for (const s of strokes) { if (!counts(id, s)) continue; const d = s.f(cx, cy, cz); if (d !== null && Math.abs(d) < L) { near = true; break; } }
+    if (!near) continue;
+    // Longest-edge bisection along the path of longest edges: a neighbour whose own longest edge is another one
+    // is split there first, so no thin slivers come up (the neighbour outside the zone is split as it is)
+    for (let guard = 0; alive[id] && guard < 64; guard++) {
+      let cur = id;
+      for (let step = 0; step < 64; step++) {
+        const [u, w] = longest(cur), l = edges.get(ek(u, w)), nb = l ? l.find((x) => x !== cur) : undefined;
+        if (nb === undefined || !inz[nb] || len2(...longest(nb)) <= len2(u, w) * (1 + 1e-9)) {
+          for (const nid of splitEdge(u, w, newVert(u, w, 0.5))) if (inz[nid]) queue.push(nid);
+          break;
+        }
+        cur = nb;
+      }
+      if (cur === id) break;
+    }
+    if (alive[id]) queue.push(id);
+  }
+  // 2. split every edge the stroke edge crosses exactly at the crossing (close to a corner the corner counts)
+  for (const s of strokes) {
+    const dv = new Map(), dOf = (v) => { let d = dv.get(v); if (d === undefined) { d = s.f(px(v), py(v), pz(v)); dv.set(v, d); } return d; };
+    const todo = [], seen = new Set();
+    for (let id = 0; id < alive.length; id++) {
+      if (!alive[id] || !inz[id] || !counts(id, s)) continue;
+      for (let k = 0; k < 3; k++) {
+        const a = lt[id * 3 + k], b = lt[id * 3 + (k + 1) % 3], key = ek(a, b);
+        if (seen.has(key)) continue; seen.add(key);
+        const da = dOf(a), db = dOf(b);
+        if (da === null || db === null || (da < 0) === (db < 0)) continue;
+        todo.push(a, b, da, db);
+      }
+    }
+    for (let i = 0; i < todo.length; i += 4) {
+      const a = todo[i], b = todo[i + 1]; let lo = 0, hi = 1, dlo = todo[i + 2];
+      for (let it = 0; it < 24; it++) {
+        const t = (lo + hi) / 2, d = s.f(px(a) + (px(b) - px(a)) * t, py(a) + (py(b) - py(a)) * t, pz(a) + (pz(b) - pz(a)) * t);
+        if (d === null || (d < 0) === (dlo < 0)) lo = t; else hi = t;
+      }
+      const t = (lo + hi) / 2;
+      if (t > 0.1 && t < 0.9 && alive.length < maxTris) { const m = newVert(a, b, t); dv.set(m, 0); splitEdge(a, b, m); }
+    }
+  }
+  // collect
+  let n = 0; for (let id = 0; id < alive.length; id++) n += alive[id];
+  const pass = o.full ? null : zl.filter((f) => mine[f] < 0);
+  let rest = 0; if (pass) rest = pass.length; else for (let f = 0; f < T.nT; f++) if (mine[f] < 0) rest++;
+  const tri = new Uint32Array((n + rest) * 3), parent = new Int32Array(n + rest), inZone = new Uint8Array(n + rest);
+  let j = 0;
+  const keep = (f) => { tri[j * 3] = T.tri[f * 3]; tri[j * 3 + 1] = T.tri[f * 3 + 1]; tri[j * 3 + 2] = T.tri[f * 3 + 2]; parent[j] = f; inZone[j++] = zone[f]; };
+  if (pass) for (const f of pass) keep(f); else for (let f = 0; f < T.nT; f++) if (mine[f] < 0) keep(f);
+  for (let id = 0; id < alive.length; id++) if (alive[id]) { tri[j * 3] = lt[id * 3]; tri[j * 3 + 1] = lt[id * 3 + 1]; tri[j * 3 + 2] = lt[id * 3 + 2]; parent[j] = par[id]; inZone[j++] = zone[par[id]]; }
+  return { nV0, newPos: Float64Array.from(NP), newNrm: vn0 ? Float32Array.from(NN) : null, tri, parent, inZone, px, py, pz };
+}
+// The triangles of the lists plus every triangle that shares a corner with one of them (a brush stroke passing
+// close to a corner also reaches the triangles that only touch the corner)
+export function faceRing(T, lists) {
+  const nV = T.pos.length / 3, vm = new Uint8Array(nV), out = new Uint8Array(T.nT);
+  for (const l of lists) for (const f of l) if (f < T.nT) { vm[T.tri[f * 3]] = 1; vm[T.tri[f * 3 + 1]] = 1; vm[T.tri[f * 3 + 2]] = 1; }
+  for (let f = 0; f < T.nT; f++) if (vm[T.tri[f * 3]] || vm[T.tri[f * 3 + 1]] || vm[T.tri[f * 3 + 2]]) out[f] = 1;
+  return out;
+}
+// Label of the triangles from splitAlongStrokes: the base label of the parent, then the strokes in their order
+// (painting adds, erasing removes) wherever a stroke counts for that triangle
+export function strokeLabels(sp, base, strokes) {
+  const n = sp.parent.length, lab = new Uint8Array(n), { tri, px, py, pz } = sp;
+  for (let i = 0; i < n; i++) {
+    const p = sp.parent[i]; let l = base[p] ? 1 : 0;
+    if (sp.inZone[i]) {
+      const a = tri[i * 3], b = tri[i * 3 + 1], c = tri[i * 3 + 2], x = (px(a) + px(b) + px(c)) / 3, y = (py(a) + py(b) + py(c)) / 3, z = (pz(a) + pz(b) + pz(c)) / 3;
+      for (const s of strokes) { if (s.mask && !s.mask[p]) continue; const d = s.f(x, y, z); if (d !== null && d < 0) l = s.sub ? 0 : 1; }
+    }
+    lab[i] = l;
+  }
+  return lab;
 }
 // Lay the line vertices along the edge of the brush strokes: the brush selects whole triangles of the working
 // mesh, so its edge runs in steps along them. Every line vertex near a stroke edge moves within its tangent plane
@@ -1434,6 +1800,26 @@ export const withoutFlush = (c) => ({ ...c, flush: null, flushTris: null, flushL
 // lies on the +w side.
 const rotX = (p, a) => [p[0], p[1] * Math.cos(a) - p[2] * Math.sin(a), p[1] * Math.sin(a) + p[2] * Math.cos(a)];
 const rotY = (p, a) => [p[0] * Math.cos(a) + p[2] * Math.sin(a), p[1], -p[0] * Math.sin(a) + p[2] * Math.cos(a)];
+// Outer rim of a self-intersecting polygon (the largest filled piece), or null
+function outerRim(p2) {
+  const cs = W.CrossSection.ofPolygons([p2], 'NonZero');
+  let best = null, bestA = 0;
+  for (const piece of cs.decompose()) { const a = piece.area(); if (a > bestA) { if (best) best.delete(); best = piece; bestA = a; } else piece.delete(); }
+  cs.delete();
+  if (!best) return null;
+  let ring = null, ringA = 0;
+  for (const r of best.toPolygons()) { let a = 0; for (let i = 0; i < r.length; i++) { const q = r[i], t = r[(i + 1) % r.length]; a += q[0] * t[1] - t[0] * q[1]; } if (Math.abs(a) > ringA) { ringA = Math.abs(a); ring = r; } }
+  best.delete();
+  return ring && ring.length >= 3 && isSimple(ring) ? ring.map((q) => [q[0], q[1]]) : null;
+}
+// Offset of the stub in its frame (u, v) from the settings: sideways along the world x axis (+ right) and up or
+// down along the world z axis (+ up), or forward and back (world y, + forward) for a stub pointing up or down
+function stubShift(fr, o) {
+  const sx = Math.max(-100, Math.min(100, o.shiftS || 0)), sy = Math.max(-100, Math.min(100, o.shiftV || 0));
+  if (!sx && !sy) return null;
+  const second = Math.abs(fr.w[2]) > 0.7 ? [0, -1, 0] : [0, 0, 1], off = add(mul([1, 0, 0], sx), mul(second, sy));
+  return [dot(off, fr.u), dot(off, fr.v)];
+}
 function planeSurface(P, intoA, o = {}) {
   const depth = Math.max(0, Math.min(60, o.depth || 0)), deg = Math.PI / 180;
   // positive tilt moves the end of the stub (which points along -w) towards -y (forward) and +x (sideways)
@@ -1443,16 +1829,92 @@ function planeSurface(P, intoA, o = {}) {
   w = norm(w);
   const n = P.length, c = mul(P.reduce((s, p) => add(s, p), [0, 0, 0]), 1 / n);
   const fr = frameOf(w);
-  const p2 = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
-  if (!isSimple(p2)) return null;
+  let p2 = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
+  // A line that climbs steeply (round the base of a beak) can fold over itself seen along the stub direction, by
+  // a sliver where it runs along a steep flank. The stub only needs the outline the line covers: its outer rim.
+  if (!isSimple(p2)) p2 = outerRim(p2);
+  if (!p2) return null;
   let D = 0; for (const q of p2) D = Math.max(D, Math.hypot(q[0], q[1]));
   const hs = P.map((p) => dot(sub(p, c), fr.w)), z0 = Math.min(...hs) - depth;
   const hl = hs.map((h) => h - z0);
   return { u: fr.u, v: fr.v, w: fr.w, origin: c, coef: [z0, 0, 0, 0, 0, 0], rms: 0, D, eps: 0, depth, sunk: true, plane: true,
     margin: -Math.min(0.3, 0.05 * D), smooth: o.shape === 'smooth' ? Math.min(3, Math.max(0.5, 0.08 * D)) : 0,
     angle: Math.max(0, Math.min(30, o.angle || 0)), tilted: !!(o.tiltF || o.tiltS),
-    size: Math.max(10, Math.min(100, o.size || 100)) / 100, round: o.shape === 'round',
-    hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true };
+    // round and rectangle stubs given in mm ignore the percentage; with automatic size it still scales them (a
+    // percentage kept from older projects, shown only while it is not 100 %)
+    size: (o.shape === 'rect' || o.shape === 'round') && o.rectW > 0 && o.rectH > 0 ? 1 : Math.max(10, Math.min(100, o.size || 100)) / 100, round: false,
+    hMin: Math.min(...hl), hMax: Math.max(...hl), p2, supportIsB: true, shift: stubShift(fr, o),
+    rect: o.shape === 'rect' || o.shape === 'round' ? stubRect(fr, o) : null };
+}
+// The rectangle the preview showed (world centre, main direction and size), in the frame of this stub: the cut
+// places it there instead of working the place out again on the original, where it would come out slightly
+// different
+function stubAtFor(S, list) {
+  let best = null, bd = Infinity;
+  for (const a of list) {
+    if (!a || !a.p) continue;
+    const d = sub(a.p, S.origin), off = Math.abs(dot(d, S.w)), r = Math.hypot(dot(d, S.u), dot(d, S.v));
+    if (r < 1.5 * S.D && off < S.D && r + off < bd) { bd = r + off; best = a; }
+  }
+  if (!best) return null;
+  const d = sub(best.p, S.origin), ax = [dot(best.ax, S.u), dot(best.ax, S.v)], l = Math.hypot(ax[0], ax[1]);
+  if (l < 0.5) return null;
+  return { c: [dot(d, S.u), dot(d, S.v)], ax: [ax[0] / l, ax[1] / l], w: best.w, h: best.h, sl: best.sl, rl: best.rl, oval: best.oval };
+}
+// Rounded rectangle stub from the settings: width along the main direction of the cross-section, height across
+// it, turned by rot degrees; 0 = automatic size (the largest such rectangle that fits)
+function stubRect(fr, o) {
+  const cl = (x, a, b) => Math.max(a, Math.min(b, Number(x) || 0));
+  return { ax: [1, 0], w: cl(o.rectW, 0, 200), h: cl(o.rectH, 0, 200), rot: cl(o.rectRot, -180, 180), oval: o.shape === 'round' };
+}
+// Main direction of an outline (unit vector of the larger principal axis of its area)
+function mainAxis(cs) {
+  let A = 0, cx = 0, cy = 0, xx = 0, yy = 0, xy = 0;
+  for (const ring of cs.toPolygons()) for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length], k = p[0] * q[1] - q[0] * p[1];
+    A += k; cx += (p[0] + q[0]) * k; cy += (p[1] + q[1]) * k;
+    xx += (p[0] * p[0] + p[0] * q[0] + q[0] * q[0]) * k; yy += (p[1] * p[1] + p[1] * q[1] + q[1] * q[1]) * k;
+    xy += (p[0] * q[1] + 2 * p[0] * p[1] + 2 * q[0] * q[1] + q[0] * p[1]) * k;
+  }
+  if (Math.abs(A) < 1e-9) return [1, 0];
+  A /= 2; cx /= 6 * A; cy /= 6 * A;
+  const sxx = xx / 12 / A - cx * cx, syy = yy / 12 / A - cy * cy, sxy = xy / 24 / A - cx * cy;
+  const a = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return [Math.cos(a), Math.sin(a)];
+}
+// Automatic size of the rectangle: the outline's extent along the rectangle's axes, scaled down about the
+// thickest spot until the rectangle lies inside the outline (at least the square in the thickest circle)
+function rectFit(R, cs, t) {
+  const a = Math.atan2(R.ax[1], R.ax[0]) + (R.rot * Math.PI) / 180, e = [Math.cos(a), Math.sin(a)], f = [-e[1], e[0]];
+  let ew = 0, eh = 0;
+  for (const ring of cs.toPolygons()) for (const q of ring) {
+    const d = [q[0] - t.c[0], q[1] - t.c[1]];
+    ew = Math.max(ew, Math.abs(d[0] * e[0] + d[1] * e[1])); eh = Math.max(eh, Math.abs(d[0] * f[0] + d[1] * f[1]));
+  }
+  const W0 = 2 * ew, H0 = 2 * eh, base = 1.4 * t.r;
+  const fits = (w, h) => { const r = rectOutline(R, t.c, w, h); if (!r) return false; const a0 = r.area(), c = r.intersect(cs), ok = c.area() >= 0.995 * a0; r.delete(); c.delete(); return ok; };
+  const grow = (ok, lo, hi) => { if (ok(hi)) return hi; for (let it = 0; it < 12; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
+  // the same shape as the outline's extent first, then longer and wider as far as each still fits
+  const k = grow((m) => fits(Math.max(base, m * W0), Math.max(base, m * H0)), 0, 1);
+  let w = Math.max(base, k * W0), h = Math.max(base, k * H0);
+  w = grow((x) => fits(x, h), w, Math.max(w, W0));
+  h = grow((y) => fits(w, y), h, Math.max(h, H0));
+  return [w, h];
+}
+const isCircle = (P) => Math.abs(P.w - P.h) < 0.05 * Math.max(P.w, P.h);
+// Outline of the rounded rectangle (or of the circle / oval, R.oval) at centre c (stub frame), or null
+function rectOutline(R, c, w, h) {
+  const a = Math.atan2(R.ax[1], R.ax[0]) + (R.rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a), pts = [];
+  if (R.oval) {
+    for (let k = 0; k < 48; k++) { const t = (2 * Math.PI * k) / 48, x = (w / 2) * Math.cos(t), y = (h / 2) * Math.sin(t); pts.push([c[0] + x * ca - y * sa, c[1] + x * sa + y * ca]); }
+  } else {
+    const rc = 0.15 * Math.min(w, h), hx = w / 2 - rc, hy = h / 2 - rc;
+    for (const [qx, qy, a0] of [[hx, hy, 0], [-hx, hy, 90], [-hx, -hy, 180], [hx, -hy, 270]])
+      for (let k = 0; k <= 8; k++) { const t = ((a0 + (90 * k) / 8) * Math.PI) / 180, x = qx + rc * Math.cos(t), y = qy + rc * Math.sin(t); pts.push([c[0] + x * ca - y * sa, c[1] + x * sa + y * ca]); }
+  }
+  const cs = W.CrossSection.ofPolygons([pts], 'Positive');
+  if (cs.isEmpty()) { cs.delete(); return null; }
+  return cs;
 }
 // Thickest spot of an outline: the deepest inward offset that still leaves something, and the middle of what is
 // left there. Returns { c, r } or null.
@@ -1620,40 +2082,262 @@ function refineTool(M, minLen, frac) {
   const b = M.boundingBox(), d = Math.max(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
   const r = M.refineToLength(Math.max(minLen, d * frac)); M.delete(); return r;
 }
+// Space below the old cut face (the cap over the line), down to beneath the end of the stub, as a solid in world
+// coordinates, or null. Stub and pocket are clipped to it: where the line climbs steeply (round the base of a
+// beak, under an eye), a straight column through the line also contains material of the rest that lies beside
+// the line above the cap, such as the underside of an eye. Without the clip the pocket would hollow it out from
+// below and the stub would hook into it.
+// The cap is sampled on a grid in the stub frame (highest cap point over each grid point, so a cap that folds
+// back on itself near a steep line still gives one clean surface) and built as one height field over the stub
+// outline. The top is lifted a little above the cap, so the stub overlaps the selected part instead of touching
+// it face to face (coincident faces leave slivers in booleans).
+const UNDER_CAP_LIFT = 0.3;
+const NO_ROOM = { empty: true }; // the cap covers no place of the stub outline
+// The stub is as long below the cap everywhere as it is below the lowest point of the line: its end follows the cap
+// instead of lying flat. With a flat end a line that climbs steeply gives a tall wedge reaching deep into the rest;
+// this way the stub stays one even length, and as a vertical sweep of the cap it still slides straight out.
+// Grid step for the space below the cap: fine enough for small models as well (scales with the size of the line)
+const underCapStep = (S) => Math.max(0.02, Math.min(0.5, stubWall(S) / 2, (S.D || 50) / 80));
+function underCapSolid(S, capPts, base, step, lift = UNDER_CAP_LIFT) {
+  const { u, v, w, origin: c } = S;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const poly of base) for (const q of poly) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+  if (!(x1 > x0 && y1 > y0)) return null;
+  x0 -= 2 * step; y0 -= 2 * step; x1 += 2 * step; y1 += 2 * step;
+  const nx = Math.ceil((x1 - x0) / step), ny = Math.ceil((y1 - y0) / step);
+  if (nx * ny > 250000) return null;
+  const zb = S.coef[0] - 1, H = new Float64Array((nx + 1) * (ny + 1)).fill(-Infinity);
+  const loc = (p) => { const d = sub(p, c); return [dot(d, u), dot(d, v), dot(d, w)]; };
+  for (let t = 0; t + 2 < capPts.length; t += 3) {
+    const a = loc(capPts[t]), b = loc(capPts[t + 1]), q = loc(capPts[t + 2]);
+    const den = (b[1] - q[1]) * (a[0] - q[0]) + (q[0] - b[0]) * (a[1] - q[1]);
+    if (Math.abs(den) < 1e-12) continue;
+    const i0 = Math.max(0, Math.floor((Math.min(a[0], b[0], q[0]) - x0) / step)), i1 = Math.min(nx, Math.ceil((Math.max(a[0], b[0], q[0]) - x0) / step));
+    const j0 = Math.max(0, Math.floor((Math.min(a[1], b[1], q[1]) - y0) / step)), j1 = Math.min(ny, Math.ceil((Math.max(a[1], b[1], q[1]) - y0) / step));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const x = x0 + i * step, y = y0 + j * step;
+      const l1 = ((b[1] - q[1]) * (x - q[0]) + (q[0] - b[0]) * (y - q[1])) / den, l2 = ((q[1] - a[1]) * (x - q[0]) + (a[0] - q[0]) * (y - q[1])) / den, l3 = 1 - l1 - l2;
+      if (l1 < -1e-9 || l2 < -1e-9 || l3 < -1e-9) continue;
+      const z = l1 * a[2] + l2 * b[2] + l3 * q[2], k = j * (nx + 1) + i;
+      if (z > H[k]) H[k] = z;
+    }
+  }
+  // End of the stub: the cap moved down by the stub length, smoothed, so the end is a calm surface instead of
+  // copying every bump of the cut face; never closer to the cap than half the stub length
+  const nx1 = nx + 1, E = new Float64Array(H.length);
+  {
+    const rad = Math.max(1, Math.round((S.D || 50) / 12 / step)), A = new Float64Array(H.length), Cn = new Float64Array(H.length), A2 = new Float64Array(H.length), C2 = new Float64Array(H.length);
+    for (let k = 0; k < H.length; k++) if (H[k] > -Infinity) { A[k] = H[k]; Cn[k] = 1; }
+    for (let j = 0; j <= ny; j++) { let sa = 0, sc = 0; for (let i = -rad; i <= nx + rad; i++) { const a = i + rad, b = i - rad - 1; if (a <= nx) { sa += A[j * nx1 + a]; sc += Cn[j * nx1 + a]; } if (b >= 0) { sa -= A[j * nx1 + b]; sc -= Cn[j * nx1 + b]; } if (i >= 0 && i <= nx) { A2[j * nx1 + i] = sa; C2[j * nx1 + i] = sc; } } }
+    for (let i = 0; i <= nx; i++) { let sa = 0, sc = 0; for (let j = -rad; j <= ny + rad; j++) { const a = j + rad, b = j - rad - 1; if (a <= ny) { sa += A2[a * nx1 + i]; sc += C2[a * nx1 + i]; } if (b >= 0) { sa -= A2[b * nx1 + i]; sc -= C2[b * nx1 + i]; } if (j >= 0 && j <= ny) { A[j * nx1 + i] = sa; Cn[j * nx1 + i] = sc; } } }
+    const len = Math.max(0, S.hMin);
+    for (let k = 0; k < H.length; k++) E[k] = H[k] > -Infinity ? Math.min(H[k] - 0.5 * len, A[k] / Cn[k] - len) : zb;
+  }
+  // grid points the cap does not cover (outside the line) allow nothing
+  let any = false;
+  for (let k = 0; k < H.length; k++) { if (H[k] === -Infinity) H[k] = zb + 0.01; else { H[k] = Math.max(zb + 0.01, H[k] + lift); any = true; } }
+  if (!any) return NO_ROOM;
+  const N = (nx + 1) * (ny + 1), pos = new Float32Array(N * 6), tri = [];
+  const put = (k, x, y, z) => { const p = add(add(add(c, mul(u, x)), mul(v, y)), mul(w, z)); pos[k * 3] = p[0]; pos[k * 3 + 1] = p[1]; pos[k * 3 + 2] = p[2]; };
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const k = j * (nx + 1) + i, x = x0 + i * step, y = y0 + j * step; put(k, x, y, H[k]); put(N + k, x, y, Math.min(H[k] - 0.01, Math.max(zb, E[k]))); }
+  const id = (i, j) => j * (nx + 1) + i;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const a = id(i, j), b = id(i + 1, j), q = id(i + 1, j + 1), d = id(i, j + 1);
+    tri.push(a, b, q, a, q, d, N + a, N + q, N + b, N + a, N + d, N + q);
+  }
+  const side = (a, b) => tri.push(a, N + a, N + b, a, N + b, b);
+  for (let i = 0; i < nx; i++) { side(id(i, 0), id(i + 1, 0)); side(id(i + 1, ny), id(i, ny)); }
+  for (let j = 0; j < ny; j++) { side(id(0, j + 1), id(0, j)); side(id(nx, j), id(nx, j + 1)); }
+  // the triangles above face outwards in a right-handed frame
+  if (dot(cross(u, v), w) < 0) for (let k = 0; k < tri.length; k += 3) { const t = tri[k]; tri[k] = tri[k + 1]; tri[k + 1] = t; }
+  try {
+    const m = manifoldFromMesh({ pos, tri: Uint32Array.from(tri) });
+    if (m.isEmpty() || !(m.volume() > 0)) { m.delete(); return null; }
+    // the flat grid has far more triangles than its shape needs; fewer keep the booleans with it fast
+    const r = m.simplify(step / 5); m.delete();
+    return r;
+  } catch (e) { return null; }
+}
+// Where the stub goes, in the stub frame: inside the line, where the model is solid over the whole stub length
+// below the cut face (the space below the cap), with a wall to every surface taken off. Size and round shape
+// are applied about the thickest spot of that area, so the stub sits in the middle of the material that can hold
+// it. solid: the model around the line (both sides of the cut). Returns polygons or null if no place is left.
+function stubPlace(S, solid, capPts) {
+  const { u, v, w, origin: c } = S;
+  // the space below the cap itself, without the overlap into the selected part (only the rest is tested)
+  const U0 = underCapSolid(S, capPts, lineOutline(S), underCapStep(S), -0.05);
+  if (!U0 || U0 === NO_ROOM) return null;
+  // kept inside the stub column, which the local cut window is sized for
+  const C = stubSolid(S, 0, null, true), U = C ? U0.intersect(C) : U0; if (C) { C.delete(); U0.delete(); }
+  const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
+  // empty space inside U (beyond a surface of the model), seen along the stub; slivers along faces are ignored
+  // radius for a calm, printable outline: the smoothing asked for, otherwise half the wall
+  const calm = S.smooth > 0 ? S.smooth : 0.5 * stubWall(S);
+  const inside = solid.intersect(U), holes = U.subtract(inside), minVol = 1e-6 * S.D * S.D * S.D, keep = [];
+  for (const p of holes.decompose()) { if (p.volume() > minVol) keep.push(p); else p.delete(); }
+  holes.delete(); inside.delete(); U.delete();
+  let area = topOutline(S, true);
+  if (S.smooth > 0) for (const r of [S.smooth, -S.smooth, -S.smooth, S.smooth]) { const f2 = area.offset(r, 'Round', 2, 24); area.delete(); area = f2; }
+  if (keep.length) {
+    const hm = W.Manifold.union(keep); keep.forEach((p) => p.delete());
+    const hl = hm.transform(inv); hm.delete();
+    // seen along the stub, faces of a hole that run along the stub give zero-width slivers: opened away
+    const sh0 = hl.project(); hl.delete();
+    const sh1 = sh0.offset(-0.05, 'Miter', 2), sh2 = sh1.offset(0.05, 'Miter', 2); sh0.delete(); sh1.delete();
+    // closed (notches filled): only adds to what is ruled out, and keeps the stub outline calm
+    const sh3 = sh2.offset(calm, 'Round', 2, 24), shadow = sh3.offset(-calm, 'Round', 2, 24); sh2.delete(); sh3.delete();
+    const a2 = area.subtract(shadow); area.delete(); shadow.delete(); area = a2;
+  }
+  // the hole outlines run along the outline of the line in places: zero-width remains would stop the offset
+  { const a2 = area.simplify(0.01); area.delete(); area = a2; }
+  const in0 = area.offset(-stubWall(S), 'Round', 2, 24); area.delete();
+  // opened (spikes and thin tongues removed): stays inside the allowed area
+  const in1 = in0.offset(-calm, 'Round', 2, 24), inner = in1.offset(calm, 'Round', 2, 24); in0.delete(); in1.delete();
+  let best = null; for (const p of inner.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
+  S.shiftLimited = false; S.rectLimited = false; S.place = null;
+  if (S.rect && S.at && S.at.oval !== undefined && S.at.oval !== !!S.rect.oval) S.at = null;
+  if (!best || best.area() < 1) { if (best) best.delete(); inner.delete(); return null; }
+  if (S.rect) {
+    // rounded rectangle at the thickest spot (plus the offset). It always stays a whole rectangle: moved, it stops
+    // where it would leave the allowed area; too large for its place, it is made smaller about its middle
+    const t = thickestSpot(best);
+    if (!t) { best.delete(); inner.delete(); return null; }
+    const R = { ...S.rect, ax: S.at ? S.at.ax : mainAxis(best) };
+    // automatic size: the largest rectangle along the main direction, or the largest circle at the thickest spot
+    const fit = S.at || (R.w > 0 && R.h > 0) ? null : R.oval ? [1.96 * t.r, 1.96 * t.r] : rectFit(R, best, t);
+    best.delete();
+    let w = S.at ? S.at.w : R.w > 0 ? R.w : fit[0] * S.size, h = S.at ? S.at.h : R.h > 0 ? R.h : fit[1] * S.size;
+    // the preview's place was found on the working mesh: on the original it may run into the wall by a little,
+    // up to a third of the wall, rather than move or shrink away from what the preview showed
+    const slack = S.at ? 0.7 * stubWall(S) / 2 : 0;
+    const fits = (c, k = 1) => { const r = rectOutline(R, c, Math.max(0.1, w * k - slack), Math.max(0.1, h * k - slack)); if (!r) return false; const a0 = r.area(), x = r.intersect(inner), ok = x.area() >= 0.995 * a0; r.delete(); x.delete(); return ok; };
+    const bisect = (ok, lo = 0, hi = 1) => { for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } return lo; };
+    // the place asked for: the place the preview showed, else the thickest spot plus the offset. Where it does not
+    // fit, the stub stays at the nearest place that does fit, measured from the place asked for (searched in rings
+    // round it, so it never jumps to the far side of a hollow such as an earlier cut)
+    const goal = S.at ? S.at.c : S.shift ? [t.c[0] + S.shift[0], t.c[1] + S.shift[1]] : t.c;
+    const near = (g, k, rings = true) => {
+      if (fits(g, k)) return g;
+      if (rings) for (let r0 = 0, r = 0.1; r <= 2 * S.D + 1; r0 = r, r *= 1.15) {
+        const n = Math.max(16, Math.min(48, Math.ceil((2 * Math.PI * r) / 0.25)));
+        for (let i = 0; i < n; i++) {
+          const a = (2 * Math.PI * i) / n, d = [Math.cos(a), Math.sin(a)], pt = (x) => [g[0] + x * d[0], g[1] + x * d[1]];
+          if (!fits(pt(r), k)) continue;
+          let lo = r0, hi = r; for (let it = 0; it < 10; it++) { const m = (lo + hi) / 2; if (fits(pt(m), k)) hi = m; else lo = m; }
+          return pt(hi);
+        }
+      }
+      // asked for far outside the line: the nearest fitting place on the way back to the thickest spot
+      const at = (q) => [t.c[0] + q * (g[0] - t.c[0]), t.c[1] + q * (g[1] - t.c[1])];
+      for (let i = 64; i > 0; i--) if (fits(at((i - 1) / 64), k)) { let lo = (i - 1) / 64, hi = i / 64; for (let it = 0; it < 12; it++) { const m = (lo + hi) / 2; if (fits(at(m), k)) lo = m; else hi = m; } return at(lo); }
+      return null;
+    };
+    let c = goal;
+    if (S.at) { S.shiftLimited = !!S.at.sl; S.rectLimited = !!S.at.rl; }
+    if (!fits(c)) {
+      const q = near(goal, 1);
+      // (a stub that was not moved only drifts by what lies between the working mesh and the original: no note)
+      if (q) { c = q; if (S.shift) S.shiftLimited = true; }
+      else {
+        // no room for this size: the largest size that fits on the way back to the thickest spot, nearest to the
+        // place asked for
+        let k = 0, q2 = null;
+        for (let k1 = 0.9; k1 > 0.05 && !q2; k1 -= 0.1) { q2 = near(goal, k1, false); if (q2) k = k1; }
+        if (q2) { if (q2 !== goal) { c = q2; if (S.shift) S.shiftLimited = true; } k = bisect((m) => fits(c, m), k, Math.min(1, k + 0.1)); }
+        w *= k; h *= k; S.rectLimited = true;
+      }
+    }
+    // where a stub of this size may sit (its middle area shown while dragging)
+    const allowed = inner.toPolygons();
+    if (w * h < 1) { inner.delete(); return null; }
+    const r = rectOutline(R, c, w, h);
+    if (!r) { inner.delete(); return null; }
+    best = r.intersect(inner); r.delete(); inner.delete();
+    S.place = { c, w, h, rot: R.rot, ax: R.ax, z: S.coef[0] + S.hMin, auto: !(R.w > 0 && R.h > 0), oval: !!R.oval, allowed, t0: t.c };
+    if (best.area() < 1) { best.delete(); return null; }
+    return stubMainPiece(best);
+  }
+  if (S.round || S.size < 1) { const f2 = compactOutline(best, S.round, S.size); best.delete(); if (!f2) { inner.delete(); return null; } best = f2; }
+  // moved by hand: only as far as the allowed area reaches (the stub must not break through a surface)
+  if (S.shift) {
+    const t = best.translate(S.shift), a0 = t.area(), c = t.intersect(inner); t.delete(); best.delete(); best = c;
+    if (best.area() < 0.97 * a0) S.shiftLimited = true;
+  }
+  inner.delete();
+  return stubMainPiece(best);
+}
+// The whole outline of the line as polygons (bounds for the space below the cap)
+function lineOutline(S) { const f = topOutline(S, true), p = f.toPolygons(); f.delete(); return p; }
+// Edges of a solid where its faces meet at an angle (outline of the stub for the preview), as point pairs
+function featureEdges(m, deg = 30) {
+  const g = m.getMesh(), P = g.vertProperties, np = g.numProp, tv = g.triVerts, nT = tv.length / 3;
+  const pt = (i) => [P[i * np], P[i * np + 1], P[i * np + 2]], nrm = [], edges = new Map();
+  for (let t = 0; t < nT; t++) {
+    const a = pt(tv[t * 3]), b = pt(tv[t * 3 + 1]), q = pt(tv[t * 3 + 2]), n = cross(sub(b, a), sub(q, a)), l = Math.hypot(n[0], n[1], n[2]) || 1;
+    nrm.push([n[0] / l, n[1] / l, n[2] / l]);
+    for (let k = 0; k < 3; k++) { const i = tv[t * 3 + k], j = tv[t * 3 + (k + 1) % 3], key = i < j ? i * nT * 3 + j : j * nT * 3 + i; const e = edges.get(key); if (e) e.push(t); else edges.set(key, [i, j, t]); }
+  }
+  const c = Math.cos((deg * Math.PI) / 180), out = [];
+  for (const e of edges.values()) if (e.length < 4 || dot(nrm[e[2]], nrm[e[3]]) < c) out.push(...pt(e[0]), ...pt(e[1]));
+  return new Float32Array(out);
+}
+// The stub as the cut will make it, computed on the working mesh around the line, for the preview: outline
+// polygons, triangles and edges; { base: null } if no stub fits; undefined if it cannot be computed.
+function previewStub(S, T0, capPts) {
+  let U = null, near = null, M = null;
+  try {
+    U = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
+    if (U === NO_ROOM) { U = null; return { base: null }; }
+    if (!U) return undefined;
+    const bb = U.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
+    const cb = clipToBox(T0.pos, T0.tri, box, { pos: T0.pos, tri: T0.tri });
+    if (!cb.near.tri.length) return undefined;
+    near = new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: cb.near.pos, triVerts: cb.near.tri }));
+    const base = stubPlace(S, near, capPts); if (!base) return { base: null };
+    const P = stubSolid(S, 0, base); if (!P) return { base: null };
+    M = P.intersect(U); P.delete();
+    if (M.isEmpty()) return { base: null };
+    const g = M.getMesh(), vp = g.vertProperties, n = g.numProp, tv = g.triVerts, tris = new Float32Array(tv.length * 3);
+    for (let i = 0; i < tv.length; i++) for (let k = 0; k < 3; k++) tris[i * 3 + k] = vp[tv[i] * n + k];
+    // handles of a rectangle stub are drawn halfway along the stub, so they lie over it from any side
+    if (S.place) {
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < vp.length; i += n) { const h = (vp[i] - S.origin[0]) * S.w[0] + (vp[i + 1] - S.origin[1]) * S.w[1] + (vp[i + 2] - S.origin[2]) * S.w[2]; if (h < lo) lo = h; if (h > hi) hi = h; }
+      S.place.z = (lo + hi) / 2;
+    }
+    return { base, tris, edges: featureEdges(M) };
+  } catch (e) { return undefined; }
+  finally { if (U) U.delete(); if (near) near.delete(); if (M) M.delete(); }
+}
 function planeSplit(A, B, S, capPts, tol, body) {
-  S.tooSmall = false;
+  S.tooSmall = false; S.steep = false;
   const C = stubSolid(S, 0, null, true); if (!C) return null;
   // The column only selects material (it is not part of the result), so it can be split finely
-  const Cr = refineTool(C, 0.5, 0.05);
+  const Cr = refineTool(C.refineToLength(1e9), 0.5, 0.05);
   const up = B.intersect(Cr); Cr.delete();
   const touches = capToucher(capPts), keep = [], other = [];
   for (const p of up.decompose()) { if (p.volume() > 1e-4 && touches(p)) keep.push(p); else if (p.volume() > 1e-4) other.push(p); else p.delete(); }
   up.delete();
-  if (!keep.length) { other.forEach((p) => p.delete()); return null; }
+  if (!keep.length) { other.forEach((p) => p.delete()); C.delete(); return null; }
   const uK = W.Manifold.union(keep); keep.forEach((p) => p.delete());
-  // Cross-sections of that material below the line, intersected, then a wall taken off
-  const { u, v, w, origin: c } = S;
-  const inv = [u[0], v[0], w[0], 0, u[1], v[1], w[1], 0, u[2], v[2], w[2], 0, -dot(u, c), -dot(v, c), -dot(w, c), 1];
-  const loc = uK.transform(inv), z0 = S.coef[0], za = z0 + 0.05, zb = Math.max(za + 0.05, z0 + Math.max(0, S.hMin) - 0.05);
-  const n = Math.max(2, Math.min(16, Math.ceil((zb - za) / 0.5) + 1));
-  let F = null;
-  for (let k = 0; k < n; k++) {
-    const sl = loc.slice(za + ((zb - za) * k) / (n - 1));
-    if (!F) F = sl; else { const f2 = F.intersect(sl); F.delete(); sl.delete(); F = f2; }
-    if (F.isEmpty()) break;
-  }
-  loc.delete();
-  const wall = stubWall(S);
-  // the material with a wall taken off, limited to the stub outline the user asked for (size, round shape)
-  const Fw = F.offset(-wall, 'Round', 2, 24); F.delete();
-  const want = topOutline(S);
-  const Fi = want ? Fw.intersect(want) : Fw; if (want) { want.delete(); Fw.delete(); }
-  const base = stubMainPiece(Fi);
+  const { w } = S;
   const drop = () => other.forEach((p) => p.delete());
-  if (!base) { uK.delete(); drop(); S.tooSmall = true; return null; }
+  // The stub fills the space below the cap (an even stub length under the cut face) where the model is solid
+  // all round it (see underCapSolid, stubPlace)
+  const U0 = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
+  if (!U0 || U0 === NO_ROOM) { if (U0) S.steep = true; uK.delete(); drop(); C.delete(); return null; }
+  // kept inside the column, which the local cut window is sized for
+  const U = U0.intersect(C); U0.delete();
+  const base = stubPlace(S, body, capPts);
+  if (!base) { U.delete(); uK.delete(); drop(); C.delete(); S.tooSmall = true; return null; }
   // stub and pocket end up in the parts: coarser, so their flat faces get only a few more triangles
-  const P1 = refineTool(stubSolid(S, 0, base), 2, 0.2), Ps = tol > 0 ? refineTool(stubSolid(S, tol, base), 2, 0.2) : null;
-  if (!P1) { uK.delete(); drop(); if (Ps) Ps.delete(); return null; }
+  let P1 = refineTool(stubSolid(S, 0, base), 2, 0.2), Ps = tol > 0 ? refineTool(stubSolid(S, tol, base), 2, 0.2) : null;
+  if (!P1) { U.delete(); uK.delete(); drop(); C.delete(); if (Ps) Ps.delete(); return null; }
+  { const r = P1.intersect(U); P1.delete(); P1 = r; }
+  // the stub keeps the play at its end as well: the space below the cap moved up by it
+  if (Ps) { const Ut = U.translate(mul(w, tol)), r = Ps.intersect(Ut); Ut.delete(); Ps.delete(); Ps = r; }
+  U.delete();
+  C.delete();
   // Pocket and stub are cut with the stub solids themselves, not with their intersection with B: that intersection
   // shares the cut face with A and B, and booleans on coincident faces leave needle-shaped slivers and tiny
   // tunnels around the opening. The stub solids lie inside the column, so only column material that does not
@@ -1663,8 +2347,8 @@ function planeSplit(A, B, S, capPts, tol, body) {
   if (Ps) Ps.delete();
   if (other.length) {
     const o = W.Manifold.union(other); drop();
-    const s2 = stub.subtract(o), p2 = P1.subtract(o);
-    stub.delete(); P1.delete(); o.delete(); stub = s2; pocket = p2;
+    const s2 = stub.subtract(o), p2 = pocket.subtract(o);
+    stub.delete(); pocket.delete(); o.delete(); stub = s2; pocket = p2;
   }
   const vol = stub.volume();
   if (vol < 1e-3) { stub.delete(); pocket.delete(); return null; }
@@ -1679,21 +2363,34 @@ function attachSupport(T0, plan, opts = {}) {
   for (const cap of plan.caps) {
     const P = cap.loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]);
     const S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
+    cap.noStub = !S && opts.face === 'plane'; cap.flatNoStub = false;
     if (!S) continue;
+    if (S.rect && opts.stubAt) S.at = stubAtFor(S, opts.stubAt);
     // An almost flat line with no depth needs no stub (it would only be a ragged recess a fraction of a millimetre
     // deep): the cut face follows the line there
-    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) continue;
+    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) { cap.flatNoStub = true; continue; }
     // Frame for connectors: the support surface at the middle of the line, normal into the selection
     const intoA = S.supportIsB ? S.w : mul(S.w, -1), v2 = S.supportIsB ? S.v : mul(S.v, -1);
     const center = onSupport(S, S.origin);
     const poly2 = P.map((p) => { const d = sub(p, center); return [dot(d, S.u), dot(d, v2)]; });
     cap.flush = S; cap.pf0 = cap.pf; maxD = Math.max(maxD, S.D);
     cap.pf = { center, basis: { u: S.u, v: v2, w: intoA }, normal: intoA, poly2 };
+    // a selection below its line that the stub cannot hold is cut as a column (see sunkenCut): the preview shows
+    // that instead of a stub the cut would not make
+    if (S.plane && plan.caps.length === 1 && plan.lab && isSunken(measureSunken(plan, cap)) && !stubHoldsSunken(plan, S)) {
+      cap.flush = null; cap.pf = cap.pf0; cap.columnCut = true; continue;
+    }
+    cap.columnCut = false;
     if (S.sunk) {
-      const base = stubBase(S), sp = stubPreview(S, base);
+      let base = stubBase(S), pv;
+      // the preview shows the stub as the cut makes it, computed on the working mesh (the cut computes it again on
+      // the real material); the worker plans without it
+      if (base && opts.preview !== false) { const PV = (q) => q < plan.extra.base ? [T.pos[q * 3], T.pos[q * 3 + 1], T.pos[q * 3 + 2]] : plan.extra.list[q - plan.extra.base]; const capPts = []; for (const t of cap.tris) for (const q of t) capPts.push(PV(q)); pv = previewStub(S, T0, capPts); if (pv) base = pv.base; }
+      const sp = stubPreview(S, base);
       // too small for a stub: the preview shows the cut face along the line, the cut leaves the stub out with a note
-      S.tooSmall = !sp; cap.flushTris = sp ? sp.tris : null; cap.flushLine = sp ? sp.line : null; cap.flushTop = sp ? sp.top : null;
-      cap.flushSolid = stubTriangles(S, base);
+      S.tooSmall = !sp; cap.flushTris = sp ? sp.tris : null;
+      cap.flushLine = sp ? (pv && pv.edges) || sp.line : null; cap.flushTop = sp && !(pv && pv.edges) ? sp.top : null;
+      cap.flushSolid = sp ? (pv && pv.tris) || stubTriangles(S, base) : null;
     }
     else { cap.flushTris = flushPreview(S); cap.flushLine = flushLine(T, S); }
   }
@@ -1851,9 +2548,21 @@ export const isSunken = (m) => m.below > SUNKEN_MIN && m.below > 0.1 * m.above;
 // A sunken line becomes a straight column through the line (an insert without clearance) reaching SUNKEN_FLOOR
 // below the deepest selected point: the cut part is everything of the body inside the column, the rest gets the
 // matching pocket. A chosen insert keeps its clearance and wall angle but gets at least that depth.
+// A straight cut with a stub copes with a selection below its line as long as the whole selection lies above the
+// end of the stub (the column takes everything above it): then no column cut is needed
+function stubHoldsSunken(plan, S) {
+  if (!S || !S.plane || !S.sunk || !plan.lab) return false;
+  const T = plan.T, z0 = S.coef[0] + Math.min(0.3, 0.25 * S.depth);
+  for (let f = 0; f < T.nT; f++) {
+    if (!plan.lab[f]) continue;
+    for (let k = 0; k < 3; k++) { const q = T.tri[f * 3 + k]; if ((T.pos[q * 3] - S.origin[0]) * S.w[0] + (T.pos[q * 3 + 1] - S.origin[1]) * S.w[1] + (T.pos[q * 3 + 2] - S.origin[2]) * S.w[2] < z0) return false; }
+  }
+  return true;
+}
 function sunkenCut(plan, capOpts) {
   if (plan.caps.length !== 1) return { plan, capOpts };
   const cap0 = plan.caps[0], o = capOpts[0] || { type: 'flat' };
+  if (o.type !== 'insert' && cap0.flush && stubHoldsSunken(plan, cap0.flush)) return { plan, capOpts };
   const m = measureSunken(plan, cap0);
   if (!isSunken(m)) return { plan, capOpts };
   const cap = cap0.flush ? withoutFlush(cap0) : cap0;
@@ -1877,13 +2586,15 @@ function regionCapsFlush(ctx, idxs) {
   const PV = (v) => v < plan.extra.base ? [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]] : plan.extra.list[v - plan.extra.base];
   for (const i of idxs) {
     const cap = plan.caps[i];
+    // a stub was asked for but its outline could not be formed: say so instead of leaving it out silently
+    if (!cap.flush && cap.noStub && capOpts[i] && capOpts[i].type === 'flat' && capOpts[i].stub !== false) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) });
     if (!cap.flush || (capOpts[i] && capOpts[i].type === 'insert')) continue;
     const capPts = []; for (const t of cap.tris) for (const v of t) capPts.push(PV(v));
     const S = cap.flush, tol = capOpts[i] && capOpts[i].tol > 0 ? capOpts[i].tol : 0;
     const r = S.sunk ? planeSplit(ctx.A, ctx.B, S, capPts, tol, ctx.body) : flushSplit(ctx.A, ctx.B, S, capPts);
-    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.tooSmall ? tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
+    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
     if (S.sunk) ctx.stubs++;
-    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) });
+    if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + (S.rect.oval ? tl('Stummel verkleinert auf {w} × {h} mm: größer passt er hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) })) : '') + (S.place && S.rect.oval && isCircle(S.place) ? ' ' + tl('Runder Stummel: das Teil kann sich in der Aufnahme drehen. Ein Oval (Breite ungleich Höhe) hält es in seiner Lage.') : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
 }
 // Inserts, pins and connectors of the given lines
@@ -2871,10 +3582,12 @@ export function lassoPath(T, verts, closed, allowed = null, free = false, straig
 
 // Determine the faces on both sides of a closed line (vertex sequence). Returns a label array (1 = smaller side,
 // or the side that prefer() hits most) or null
-export function regionFromLoop(T, loopVerts, prefer = null) {
+// extra: further closed loops that also act as borders (a band between two lines: one line alone does not divide
+// a surface that has a handle, such as an arm attached at both ends)
+export function regionFromLoop(T, loopVerts, prefer = null, extra = null) {
   const nV = T.pos.length / 3;
   const bar = new Set();
-  for (let i = 0; i < loopVerts.length; i++) { const a = loopVerts[i], b = loopVerts[(i + 1) % loopVerts.length]; if (a === b) continue; bar.add(a < b ? a * nV + b : b * nV + a); }
+  for (const lp of [loopVerts, ...(extra || [])]) for (let i = 0; i < lp.length; i++) { const a = lp[i], b = lp[(i + 1) % lp.length]; if (a === b) continue; bar.add(a < b ? a * nV + b : b * nV + a); }
   const comp = new Int32Array(T.nT).fill(-1); const comps = [];
   for (let f = 0; f < T.nT; f++) {
     if (comp[f] >= 0) continue;
@@ -2952,11 +3665,12 @@ export function brushOnFine(H, stamps, r, seedLab, mask = null) {
 }
 
 // Lines where a vertex field equals 0.5 (crossing triangles), as a list of segments
-export function isoSegments(T, w, lv = 0.5) {
+export function isoSegments(T, w, lv = 0.5, skip = null) {
   const out = [];
   const P = (v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]];
   const mid = (a, b) => { const t = (lv - w[a]) / (w[b] - w[a]); const A = P(a), B = P(b); return [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t, a, b]; };
   for (let f = 0; f < T.nT; f++) {
+    if (skip && skip[f]) continue;
     const v = [T.tri[f * 3], T.tri[f * 3 + 1], T.tri[f * 3 + 2]];
     const pts = [];
     for (let k = 0; k < 3; k++) { const a = v[k], b = v[(k + 1) % 3]; if ((w[a] >= lv) !== (w[b] >= lv)) pts.push(mid(a, b)); }
@@ -3378,4 +4092,151 @@ export function buildInsideGrid(P, I) {
   const fill = cnt.slice(0, G * G), list = new Uint32Array(cnt[G * G]);
   for (let t = 0; t < nT; t++) { const [i0, i1, j0, j1] = span(t); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) list[fill[j * G + i]++] = t; }
   return { G, x0, y0, sx, sy, start: cnt, list };
+}
+
+// ---------- Magic wand line to path ----------
+// A selection made with the magic wand ends in a line along triangle edges that wavers with every bump of the
+// surface. smoothContour turns such a closed line (points P on the surface of T) into a calm curve: the line is
+// resampled evenly, corners are found on the scale of the smoothing (sharp bends of the contour, not single jags),
+// the stretches between corners are smoothed with their ends held fixed, every point stays within maxDev of the
+// original line and is laid back onto the surface.
+// o.sigma: smoothing length (mm), o.maxDev: largest shift (mm), o.cornerDeg: bend that counts as a corner,
+// o.fixed: points that must stay where they are (set by hand). Returns { dense, normals, corners, fixed, dev }
+// with corners and fixed as indices into dense.
+export function smoothContour(T, P, o = {}) {
+  const n0 = P.length; if (n0 < 4) return null;
+  let perim = 0; for (let i = 0; i < n0; i++) perim += len(sub(P[(i + 1) % n0], P[i]));
+  if (!(perim > 0)) return null;
+  const sigma = Math.max(0, o.sigma ?? 0.02 * perim), maxDev = o.maxDev ?? sigma, cornerDeg = o.cornerDeg ?? 60;
+  const h0 = Math.max(perim / 6000, Math.min(sigma > 0 ? sigma / 8 : Infinity, perim / 128, 0.5 * (T.refLen || 0.5)));
+  const N = Math.max(64, Math.ceil(perim / h0)), h = perim / N;
+  const Q = [];
+  { let i = 0, acc = 0, segL = len(sub(P[1 % n0], P[0]));
+    for (let k = 0; k < N; k++) {
+      const s = k * h;
+      while (acc + segL < s && i < n0 - 1) { acc += segL; i++; segL = len(sub(P[(i + 1) % n0], P[i])); }
+      const u = segL > 0 ? Math.min(1, Math.max(0, (s - acc) / segL)) : 0;
+      Q.push(add(P[i], mul(sub(P[(i + 1) % n0], P[i]), u)));
+    } }
+  const wrap = (i) => ((i % N) + N) % N, at = (i) => Q[wrap(i)];
+  // corners: bend between the chords over one smoothing length before and after, local maxima only
+  const k = Math.max(2, Math.round(Math.max(sigma, 2 * h) / h)), bend = new Float64Array(N);
+  for (let i = 0; i < N; i++) { const a = norm(sub(at(i), at(i - k))), b = norm(sub(at(i + k), at(i))); bend[i] = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) * 180 / Math.PI; }
+  const corners = [];
+  for (let i = 0; i < N; i++) {
+    if (bend[i] < cornerDeg) continue;
+    let top = true;
+    for (let j = -k; j <= k && top; j++) { if (!j) continue; const b = bend[wrap(i + j)]; if (b > bend[i] || (b === bend[i] && j < 0)) top = false; }
+    if (top) corners.push(i);
+  }
+  // points set by hand: the nearest sample takes their exact position and is held
+  const fixedIdx = [];
+  for (const f of o.fixed || []) {
+    let bi = 0, bd = Infinity; for (let i = 0; i < N; i++) { const d = len(sub(Q[i], f)); if (d < bd) { bd = d; bi = i; } }
+    Q[bi] = f.slice(); fixedIdx.push(bi);
+  }
+  const hold = new Uint8Array(N); for (const c of corners) hold[c] = 1; for (const c of fixedIdx) hold[c] = 1;
+  // smoothing: repeated averaging with the neighbours (a Gaussian of width sigma after about 2 (sigma/h)^2 passes)
+  let X = Q.map((q) => q.slice()), Y = Q.map((q) => q.slice());
+  const passes = sigma > 0 ? Math.min(6000, Math.ceil(2 * (sigma / h) ** 2)) : 0;
+  for (let it = 0; it < passes; it++) {
+    for (let i = 0; i < N; i++) {
+      if (hold[i]) { Y[i] = X[i]; continue; }
+      const a = X[wrap(i - 1)], b = X[wrap(i + 1)], c = X[i];
+      Y[i] = [0.5 * c[0] + 0.25 * (a[0] + b[0]), 0.5 * c[1] + 0.25 * (a[1] + b[1]), 0.5 * c[2] + 0.25 * (a[2] + b[2])];
+    }
+    [X, Y] = [Y, X];
+  }
+  for (let i = 0; i < N; i++) { const d = sub(X[i], Q[i]), l = len(d); if (l > maxDev) X[i] = add(Q[i], mul(d, maxDev / l)); }
+  const proj = surfaceProjector(T, Q, maxDev + 4 * (T.refLen || 0.5));
+  const normals = [], dense = X.map((p, i) => { if (hold[i]) { const r = proj(p); normals.push(r.n); return p; } const r = proj(p); normals.push(r.n); return r.x; });
+  let dev = 0; for (let i = 0; i < N; i += Math.max(1, N >> 9)) dev = Math.max(dev, distToPolyline(dense[i], P));
+  return { dense, normals, corners, fixed: fixedIdx, dev, sigma, perim };
+}
+// Catmull-Rom curve (centripetal) from b to c with the neighbours a and d; a sharp end runs straight towards the
+// other end instead of bending round.
+export function curvePoint(a, b, c, d, t, sharpB = false, sharpC = false) {
+  if (sharpB || !a) a = sub(mul(b, 2), c);
+  if (sharpC || !d) d = sub(mul(c, 2), b);
+  const tj = (p, q) => Math.sqrt(Math.max(1e-12, len(sub(q, p))));
+  const t0 = 0, t1 = t0 + tj(a, b), t2 = t1 + tj(b, c), t3 = t2 + tj(c, d), u = t1 + (t2 - t1) * t;
+  const L = (p, q, ta, tb) => add(mul(p, (tb - u) / (tb - ta)), mul(q, (u - ta) / (tb - ta)));
+  const A1 = L(a, b, t0, t1), A2 = L(b, c, t1, t2), A3 = L(c, d, t2, t3);
+  const B1 = L(A1, A2, t0, t2), B2 = L(A2, A3, t1, t3);
+  return L(B1, B2, t1, t2);
+}
+// The fewest anchors whose curve stays within tol of the smooth line: corners and held points are always
+// anchors; then the point of the largest gap is added until every stretch fits. Returns sorted indices into dense
+// and the set of sharp ones.
+export function contourAnchors(c, tol, maxN = 80) {
+  const D = c.dense, N = D.length, sharp = new Set(c.corners), keep = new Set([...c.corners, ...c.fixed]);
+  if (keep.size < 4) { const k0 = keep.size ? Math.min(...keep) : 0; for (let j = 0; j < 4; j++) keep.add((k0 + Math.round((j * N) / 4)) % N); }
+  const minGap = Math.max(2, Math.floor(N / (4 * maxN)));
+  for (let round = 0; round < maxN; round++) {
+    const A = [...keep].sort((x, y) => x - y), m = A.length;
+    let worst = null;
+    for (let j = 0; j < m; j++) {
+      const i0 = A[j], i1 = j + 1 < m ? A[j + 1] : A[0] + N, ia = A[(j - 1 + m) % m], id = A[(j + 2) % m];
+      const span = i1 - i0; if (span < 2 * minGap) continue;
+      const pa = D[ia], pb = D[i0], pc = D[i1 % N], pd = D[id];
+      // curve samples, then for every dense point the distance along the surface to the sampled curve
+      const S = []; const ns = Math.min(64, Math.max(8, span));
+      for (let s = 0; s <= ns; s++) S.push(curvePoint(pa, pb, pc, pd, s / ns, sharp.has(i0), sharp.has(i1 % N)));
+      for (let i = i0 + minGap; i <= i1 - minGap; i++) {
+        const p = D[i % N], nn = c.normals[i % N]; let bd = Infinity;
+        for (let s = 0; s < ns; s++) bd = Math.min(bd, gapAlongSurface(p, S[s], S[s + 1], nn));
+        if (bd > tol && (!worst || bd > worst.d)) worst = { d: bd, i: i % N };
+      }
+    }
+    if (!worst || keep.size >= maxN) break;
+    keep.add(worst.i);
+  }
+  return { idx: [...keep].sort((x, y) => x - y), sharp };
+}
+function gapAlongSurface(p, a, b, n) {
+  const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / (dot(ab, ab) || 1e-30)));
+  const e = sub(p, add(a, mul(ab, t))); return n ? len(sub(e, mul(n, dot(e, n)))) : len(e);
+}
+function distToPolyline(p, P) { let d = Infinity; for (let i = 0; i < P.length; i++) { const a = P[i], ab = sub(P[(i + 1) % P.length], a), t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / (dot(ab, ab) || 1e-30))); d = Math.min(d, len(sub(p, add(a, mul(ab, t))))); } return d; }
+// Closest point on the surface for points near the line Q: the faces within reach of Q are put into a grid once,
+// a query checks the faces of its cell and the cells around it. Returns { x, n } (point, face normal).
+function surfaceProjector(T, Q, reach) {
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (const q of Q) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], q[c] - reach); mx[c] = Math.max(mx[c], q[c] + reach); }
+  const cell = Math.max(reach / 2, 1e-4), grid = new Map(), key = (x, y, z) => x + ',' + y + ',' + z;
+  const ci = (p) => [0, 1, 2].map((c) => Math.floor((p[c] - mn[c]) / cell));
+  const P = (v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]];
+  for (let f = 0; f < T.nT; f++) {
+    const a = P(T.tri[f * 3]), b = P(T.tri[f * 3 + 1]), c = P(T.tri[f * 3 + 2]);
+    const lo = [0, 1, 2].map((k) => Math.min(a[k], b[k], c[k])), hi = [0, 1, 2].map((k) => Math.max(a[k], b[k], c[k]));
+    if (lo.some((v, k) => v > mx[k]) || hi.some((v, k) => v < mn[k])) continue;
+    const i0 = ci(lo), i1 = ci(hi);
+    for (let x = i0[0]; x <= i1[0]; x++) for (let y = i0[1]; y <= i1[1]; y++) for (let z = i0[2]; z <= i1[2]; z++) { const kk = key(x, y, z); let l = grid.get(kk); if (!l) grid.set(kk, (l = [])); l.push(f); }
+  }
+  return (p) => {
+    const [x0, y0, z0] = ci(p); let best = null, bd = Infinity, bf = -1;
+    for (let x = x0 - 1; x <= x0 + 1; x++) for (let y = y0 - 1; y <= y0 + 1; y++) for (let z = z0 - 1; z <= z0 + 1; z++) {
+      for (const f of grid.get(key(x, y, z)) || []) { const r = closestOnTri(p, P(T.tri[f * 3]), P(T.tri[f * 3 + 1]), P(T.tri[f * 3 + 2])); if (r && r.d < bd) { bd = r.d; best = r.x; bf = f; } }
+    }
+    if (!best) return { x: p, n: null };
+    const a = P(T.tri[bf * 3]);
+    return { x: best, n: norm(cross(sub(P(T.tri[bf * 3 + 1]), a), sub(P(T.tri[bf * 3 + 2]), a))) };
+  };
+}
+// Closest point on the surface near vertex v0 (walks to the nearest vertex, then checks the faces around it and
+// their neighbours). Returns { x, v } (point, nearest vertex).
+export function projectNear(T, p, v0) {
+  const VF = vertexFaces(T), d2 = (v) => (T.pos[v * 3] - p[0]) ** 2 + (T.pos[v * 3 + 1] - p[1]) ** 2 + (T.pos[v * 3 + 2] - p[2]) ** 2;
+  let b = v0, bd = d2(v0);
+  for (let step = 0; step < 400; step++) {
+    let moved = false;
+    for (let i = VF.off[b]; i < VF.off[b + 1]; i++) { const f = VF.f[i]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k], d = d2(v); if (d < bd) { bd = d; b = v; moved = true; } } }
+    if (!moved) break;
+  }
+  const faces = new Set();
+  for (let i = VF.off[b]; i < VF.off[b + 1]; i++) { const f = VF.f[i]; faces.add(f); for (let k = 0; k < 3; k++) { const g = T.nbr[f * 3 + k]; if (g >= 0) faces.add(g); } }
+  const P = (v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]];
+  let best = null, bdd = Infinity;
+  for (const f of faces) { const r = closestOnTri(p, P(T.tri[f * 3]), P(T.tri[f * 3 + 1]), P(T.tri[f * 3 + 2])); if (r && r.d < bdd) { bdd = r.d; best = r.x; } }
+  return { x: best || P(b), v: b };
 }

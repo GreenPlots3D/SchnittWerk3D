@@ -14,6 +14,7 @@ import { capPins, pinFits, renderRegionPanel } from './region-preview.js';
 import { matLineUpdate } from './materials.js';
 import { uiPanel } from './layout.js';
 import { tl } from '../i18n.js';
+import { rc, recutChanged } from './recut.js';
 
 export const isPegLike = (m) => m === 'peg' || m === 'square' || m === 'ball' || m === 'swivel';
 // connectors that differ between the two parts, so the user can choose which part gets which side
@@ -262,7 +263,8 @@ export function setupConnectors() {
     updateConnBox(); connChanged();
   };
   ['connCount', 'connDia', 'connRectL', 'connRectW', 'connRectA', 'connScrewM', 'connScrewKind', 'connLen', 'connTol', 'connWall', 'plugTol', 'insDepth', 'insAngle', 'insTol'].forEach((id) => {
-    $(id).addEventListener('input', pushConnEdit, true);
+    // Insert depth and wall angle of an editable cut re-cut it instead of being an editing step of their own
+    $(id).addEventListener('input', () => { if (rc.active && (id === 'insDepth' || id === 'insAngle')) recutChanged(); else pushConnEdit(); }, true);
     $(id).addEventListener('input', () => { saveConnFields(); clearTimeout(connTimer); connTimer = setTimeout(() => connChanged(), 350); });
     $(id).addEventListener('change', () => { saveConnFields(); clearTimeout(connTimer); connChanged(true); });
   });

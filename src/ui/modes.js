@@ -1,5 +1,6 @@
 // Mode and tool switching, keyboard shortcuts, theme, global refresh
 import * as THREE from 'three';
+import { rc, recutEnd } from './recut.js';
 import { $, lassoLike, state, status } from './context.js';
 import { asug, clearRegion, keepRegion, prefetchPartition, prepTopo, recomputeRegion, reg, renderAutoPanel, setKeepRegion } from './region-tool.js';
 import { joint, jointDeleteBuilt, jointEnter, jointExit, jointRedraw, renderJointPanel } from './joint-tool.js';
@@ -11,11 +12,10 @@ import { renderPalette, setBucket, setPaintActive, showRestoredSelection, syncPa
 import { handDelete, handMark, handSel, handSelectAll } from './hand-tool.js';
 import { xfMode } from './transform.js';
 import { txt0 } from './modeling.js';
-import { contourCamera } from './view.js';
 import { cur, deletePart, renderPartList } from './parts.js';
 import { saveProject } from './project.js';
 import { updatePlanePreview } from './cut-plane.js';
-import { contourExtHit, refreshOutline } from './contour.js';
+import { contourDepthEmpty, contourEnter, contourExtHit, contourFollowing, refreshOutline } from './contour.js';
 import { clearSuggestions } from './suggest.js';
 import { lassoClose, lassoReset, lassoUndoPoint } from './lasso.js';
 import { stepBrush, updateBrushLabel } from './brush.js';
@@ -72,7 +72,7 @@ export function setMode(m) {
   setKeepRegion(false);
   $('contourCtl').hidden = m !== 'contour';
   document.body.classList.toggle('contour-mode', m === 'contour');
-  if (m === 'contour') requestAnimationFrame(() => { resize(); refreshOutline(); if (enteringContour) contourCamera(); });
+  if (m === 'contour') requestAnimationFrame(() => { resize(); if (enteringContour) contourEnter(); refreshOutline(); });
   else requestAnimationFrame(resize);
   updateConnBox(); updatePlaceBox();
   xfMode(m);
@@ -100,6 +100,8 @@ export const TOOLS = {
   text: { title: tl('Text'), sub: tl('Schrift vertieft, erhaben aufsetzen oder als eigenes Teil'), icon: 'i-text' },
 };
 export function setTool(t) {
+  // another tool fixes a cut that is still editable ("Edit cut" belongs to the tool that made the cut)
+  if (rc.active && !(state.mode === 'region' && !reg.paint && t === reg.tool)) recutEnd();
   if (t === 'paint') {
     // F switches between colouring and cutting; each keeps its own selection
     const on = !(reg.paint && state.mode === 'region');
@@ -148,7 +150,7 @@ export function updateHint() {
     path: has ? tl('Punkte ziehen zum Korrigieren, Klick auf die Linie fügt dort einen Punkt ein, Alt+Klick oder Rechtsklick löscht einen Punkt.') : (reg.lasso && reg.lasso.pts.length >= 3 ? tl('Auf den ersten (orangen) Punkt klicken oder Enter drücken, um die Linie zu schließen. Klick auf die Linie fügt einen Punkt ein.') : tl('Punkt für Punkt rund um das Teil klicken, das ab soll. Dazwischen laufen gerade Linien. Modell zwischendurch drehen, um hinten weiterzusetzen.')),
     pick: tl('Auf Hals, Arm oder Fuß klicken. Links erscheinen Vorschläge.'),
     plane: tl('Achse, Position und Neigung links einstellen. Die rote Fläche zeigt den Schnitt.'),
-    contour: contourExtHit && !$('closed').checked ? tl('Achtung: Die gestrichelte Verlängerung schneidet noch durch andere Stellen des Modells. Soll nur ein Bereich heraus, die Kontur rundherum zeichnen und mit Klick auf den ersten Punkt schließen.') : state.pts.length >= 3 && !$('closed').checked ? tl('Klick auf den ersten (gefüllten) Punkt schließt die Kontur, dann wird nur der umfahrene Bereich herausgelöst. Offen bleibt die Linie und wird an beiden Enden verlängert.') : tl('Links in die Zeichenfläche klicken, um die Schnittlinie zu setzen.'),
+    contour: contourDepthEmpty && $('closed').checked ? tl('Innerhalb der Kontur liegt kein Material. Die Kontur muss einen Teil des Modells umschließen.') : contourExtHit && !$('closed').checked ? tl('Achtung: Die gestrichelte Verlängerung schneidet noch durch andere Stellen des Modells. Soll nur ein Bereich heraus, die Kontur rundherum zeichnen und mit Klick auf den ersten Punkt schließen.') : state.pts.length >= 3 && !$('closed').checked ? tl('Klick auf den ersten (gefüllten) Punkt schließt die Kontur, dann wird nur der umfahrene Bereich herausgelöst. Offen bleibt die Linie und wird an beiden Enden verlängert.') : !state.pts.length && contourFollowing() ? tl('Das Modell rechts so drehen, dass der Schnitt gerade durchgeht, dann links die Schnittlinie setzen. Mit dem ersten Punkt bleibt die Blickrichtung fest.') : tl('Links in die Zeichenfläche klicken, um die Schnittlinie zu setzen.'),
     joint: tl('Verbinder ziehen, Klick auf die grüne Fläche setzt einen neuen. Passt alles, links „Verbinder übernehmen“.'),
     text: txt0.at ? tl('Passt die Lage, links „Text anwenden“. Ein neuer Klick setzt den Text woanders hin.') : tl('Auf die Stelle am Modell klicken, an die der Text soll.'),
     hand: tl('Teil anklicken zum Auswählen, Umschalt+Klick für mehrere. Ziehen verschiebt, Entf entfernt.'),
@@ -210,6 +212,8 @@ export function setupModes() {
     const t = map[e.key.toLowerCase()];
     if (t) { setTool(t); return; }
     if (e.key === 'Escape' && placing) { setPlacing(false); return; }
+    // Esc while the last cut is still editable fixes it, like "Done" (the cut stays)
+    if (e.key === 'Escape' && state.mode === 'region' && rc.active) { recutEnd(); status(tl('Schnitt abgeschlossen.'), 'ok'); return; }
     if (e.key === 'Escape' && state.mode === 'region') { if (reg.ops.length || reg.seeds.length || reg.lasso.pts.length) pushEdit(tl('Auswahl löschen')); clearRegion(); updatePlanePreview(); updateHint(); }
     if (state.mode === 'region' && lassoLike(reg.tool)) {
       if (e.key === 'Enter' && reg.lasso.pts.length && !reg.lasso.closed) { if (!lassoClose()) status(tl('Für ein geschlossenes Lasso mindestens 3 Punkte setzen.'), 'info'); return; }

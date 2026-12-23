@@ -209,6 +209,38 @@ export function capPullDir(cap) {
   return best;
 }
 
+// Plug axis of a cut face: a stub or insert has side walls that are parallel to its axis, so the axis is the
+// direction all wall normals are perpendicular to (smallest eigenvector of the area-weighted normal covariance of
+// the wall triangles). Returns null when the face has no such walls (flat or free-form face). The sign follows
+// capPullDir, which is also the starting point for picking the wall triangles.
+export function capPlugDir(cap, d0 = capPullDir(cap)) {
+  const tris = cap.tris; if (!tris || tris.length < 8) return null;
+  const C = [0, 0, 0, 0, 0, 0]; // xx yy zz xy xz yz
+  let total = 0, wall = 0;
+  for (const t of tris) {
+    total += t.area;
+    if (Math.abs(t.n[0] * d0[0] + t.n[1] * d0[1] + t.n[2] * d0[2]) > 0.5) continue;
+    const a = t.area; wall += a;
+    C[0] += a * t.n[0] * t.n[0]; C[1] += a * t.n[1] * t.n[1]; C[2] += a * t.n[2] * t.n[2];
+    C[3] += a * t.n[0] * t.n[1]; C[4] += a * t.n[0] * t.n[2]; C[5] += a * t.n[1] * t.n[2];
+  }
+  if (!total || wall < 0.04 * total) return null;
+  const mul = (v) => [C[0] * v[0] + C[3] * v[1] + C[4] * v[2], C[3] * v[0] + C[1] * v[1] + C[5] * v[2], C[4] * v[0] + C[5] * v[1] + C[2] * v[2]];
+  const lam = C[0] + C[1] + C[2];
+  let d = d0.slice();
+  for (let it = 0; it < 80; it++) { // power iteration on (lam*I - C): largest = smallest eigenvalue of C
+    const c = mul(d), v = [lam * d[0] - c[0], lam * d[1] - c[1], lam * d[2] - c[2]], l = Math.hypot(...v);
+    if (l < 1e-12) return null; d = [v[0] / l, v[1] / l, v[2] / l];
+  }
+  const c = mul(d); if ((c[0] * d[0] + c[1] * d[1] + c[2] * d[2]) / wall > 0.04) return null; // walls are not parallel to one axis
+  // A wall set that only spans a plane (two parallel walls, one cylinder side) leaves the axis open: stay near the
+  // mould direction
+  const cs = d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2]; if (Math.abs(cs) < 0.5) return null;
+  return cs < 0 ? d.map((x) => -x) : d;
+}
+// Direction the part comes off its cut face: the plug axis when there is one, else the mould-style pull direction
+export const capExplodeDir = (cap) => { const d0 = capPullDir(cap); return capPlugDir(cap, d0) || d0; };
+
 // Distance from a point to the boundary of the cut face
 export function edgeDist(cap, p) {
   let best = Infinity;

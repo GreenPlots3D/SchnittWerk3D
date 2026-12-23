@@ -3,17 +3,21 @@ import * as THREE from 'three';
 import * as C from '../core.js';
 import * as R from '../region.js';
 import { $, fmt, state, lassoLike } from './context.js';
-import { getRegionWorker, reg, regionWorkerCall } from './region-tool.js';
+import { applyOps, getRegionWorker, reg, regionWorkerCall, wandOpsKey } from './region-tool.js';
 import { JOINT_TYPES } from './joint-tool.js';
 import { capConn, CONN_TYPES, connOpts, connParams, capTypeAt, isPegLike, manualFor, placing, updatePlaceBox } from './connectors.js';
 import { pushEdit } from './history.js';
 import { previewGroup, scene } from './scene.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { lineLoop } from './suggest.js';
-import { drawLasso, strokeLines } from './lasso.js';
+import { drawLasso, screenDot, strokeLines } from './lasso.js';
 import { brush } from './brush.js';
 import { updateHint } from './modes.js';
-import { tl } from '../i18n.js';
+import { syncWandPathUi } from './wand-path.js';
+import { tl, tln } from '../i18n.js';
+import { recutShown } from './recut.js';
+import { setStubGhost, stubGhostWanted } from './stub-ghost.js';
+import { addStubHandle } from './stub-handles.js';
 
 // Stub of a flat cut face at line i: switched by the user, otherwise on for the main seams only
 export const stubOn = (cap, i) => !!(cap.flush && cap.flush.sunk && (reg.capStub[i] ?? cap.flush.auto ?? true));
@@ -31,17 +35,19 @@ export function renderRegionPanel() {
   const nSel = reg.seeds.filter((s) => s.label === 1).length, nExc = reg.seeds.length - nSel;
   $('seedInfo').textContent = tl('{a} auswählen · {b} ausschließen', { a: nSel, b: nExc });
   const ready = !!(plan && plan.caps.length);
-  $('regionStep2').hidden = !ready || !!reg.paint;
+  $('regionStep2').hidden = !(ready || recutShown()) || !!reg.paint;
   $('capListHelp').hidden = !(plan && plan.caps.length > 1);
   $('paintApply').disabled = !(reg.paint && reg.lab && reg.lab.some((v) => v));
   const st = $('stepper').children;
   st[0].className = ready ? 'done' : 'active'; st[1].className = ready ? 'active' : ''; st[2].className = '';
+  if (!ready && recutShown()) { st[0].className = 'done'; st[1].className = 'done'; st[2].className = 'active'; }
   const partR = state.parts[reg.partIdx];
   if (reg.lab && partR?.topo) {
     const T = partR.topo; let a = 0, tot = 0; for (let f = 0; f < T.nT; f++) { tot += T.area[f]; if (reg.lab[f]) a += T.area[f]; }
     $('selInfo').textContent = tl('Auswahl: {p} % der Oberfläche', { p: fmt(100 * a / tot, 0) });
   } else $('selInfo').textContent = tl('Noch nichts ausgewählt');
   if (state.mode === 'region') updateHint();
+  syncWandPathUi();
   if (!plan) return;
   const part = state.parts[reg.partIdx];
   plan.caps.forEach((cap, i) => {
@@ -56,8 +62,11 @@ export function renderRegionPanel() {
     if (CONN_TYPES.includes(ty) && part.mesh && manualFor(cap)) { const co = capConn(ty, cap); const ps = capPins(part, cap, co); const nb = ps.filter((x) => x.bad).length; extra = ' · ' + (nb ? tl('{n} {what} selbst gesetzt, {bad} davon mit zu wenig Wand (rot)', { n: ps.length, what: connParams[ty].name, bad: nb }) : tl('{n} {what} selbst gesetzt', { n: ps.length, what: connParams[ty].name })); if (nb) d.classList.add('warn'); }
     else if (CONN_TYPES.includes(ty) && part.mesh) { const co = connOpts(ty); const n = capPins(part, cap, co).length; extra = ' · ' + (n ? tl('{k} von {n} {what} passen', { k: Math.min(n, co.count), n: co.count, what: connParams[ty].name }) : ty === 'magnet' ? tl('Fläche zu gewölbt oder zu klein für Magnete (brauchen eine ebene Auflage)') : tl('zu wenig Platz für {what}', { what: connParams[ty].name })); if (!n) d.classList.add('warn'); }
     if (ty === 'insert') { const io = insOpts(); extra += ' · ' + tl('Einsatz {d} mm tief, {a}°, Toleranz {t} mm', { d: fmt(io.depth), a: fmt(io.angle, 0), t: fmt(io.tol, 2) }); }
-    const flushTxt = !cap.flush || ty === 'insert' || (sunk && !stub) ? '' : cap.flush.plane && cap.flush.tooSmall ? ' · ' + tl('Stummel zu klein, bitte Größe erhöhen') : cap.flush.plane ? ' · ' + tl('Stummel {d} mm unter der Linie', { d: fmt(cap.flush.depth) }) + (cap.flush.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt(cap.flush.angle, 0) }) : '') + (cap.flush.tilted ? ', ' + tl('geneigt') : '') + (cap.flush.round ? ', ' + tl('rund') : '') + (cap.flush.size < 1 ? `, ${fmt(cap.flush.size * 100, 0)} %` : '') : ' · ' + tl('bündig mit der Fläche darunter');
-    d.textContent = tl('Fläche {a} cm² · Ø innen {d} mm', { a: fmt(pv.area / 100), d: fmt(pv.inscribedR * 2, 0) }) + (flushTxt || (cap.film || cap.dome ? ' · ' + tl('gewölbt') : '')) + (noPlug ? ' · ' + tl('zu dünn für einen Zapfen, bleibt flach') : '') + extra;
+    const flushTxt = cap.columnCut && ty !== 'insert' ? ' · ' + tl('Auswahl liegt tiefer als der Stummel reicht: wird als Stück mit geraden Wänden geschnitten, ohne Stummel') : !cap.flush || ty === 'insert' || (sunk && !stub) ? '' : cap.flush.plane && cap.flush.tooSmall ? ' · ' + (cap.flush.steep ? tl('kein Stummel: Linie zu steil, er würde neben der Linie durch die Oberfläche brechen') : tl('Stummel zu klein, bitte Größe erhöhen')) : cap.flush.plane ? ' · ' + tl('Stummel {d} mm unter der Linie', { d: fmt(cap.flush.depth) }) + (cap.flush.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt(cap.flush.angle, 0) }) : '') + (cap.flush.tilted ? ', ' + tl('geneigt') : '') + (cap.flush.round ? ', ' + tl('rund') : '') + (cap.flush.place ? ', ' + (!cap.flush.place.oval ? tl('Rechteck {w} × {h} mm', { w: fmt(cap.flush.place.w), h: fmt(cap.flush.place.h) }) : Math.abs(cap.flush.place.w - cap.flush.place.h) < 0.05 * Math.max(cap.flush.place.w, cap.flush.place.h) ? tl('Kreis Ø {w} mm, kann sich drehen', { w: fmt(cap.flush.place.w) }) : tl('Oval {w} × {h} mm', { w: fmt(cap.flush.place.w), h: fmt(cap.flush.place.h) })) + (cap.flush.rectLimited ? ', ' + tl('verkleinert') : '') : '') + (cap.flush.size < 1 && !cap.flush.place ? `, ${fmt(cap.flush.size * 100, 0)} %` : '') + (cap.flush.shift ? ', ' + (cap.flush.shiftLimited ? tl('verschoben, begrenzt') : tl('verschoben')) : '') : ' · ' + tl('bündig mit der Fläche darunter');
+    // Straight cut chosen, but this line gets no stub: say why before cutting
+    const noStubTxt = !cap.flush && ty !== 'insert' && cap.noStub ? ' · ' + tl('kein Stummel möglich, die Schnittfläche folgt der Linie') : !cap.flush && ty !== 'insert' && cap.flatNoStub ? ' · ' + tl('Linie fast eben, kein Stummel nötig') : '';
+    if (cap.noStub && !cap.flush && ty !== 'insert') d.classList.add('warn');
+    d.textContent = tl('Fläche {a} cm² · Ø innen {d} mm', { a: fmt(pv.area / 100), d: fmt(pv.inscribedR * 2, 0) }) + noStubTxt + (flushTxt || (cap.film || cap.dome ? ' · ' + tl('gewölbt') : '')) + (noPlug ? ' · ' + tl('zu dünn für einen Zapfen, bleibt flach') : '') + extra;
     if (noPlug || (sunk && stub && cap.flush.tooSmall)) d.classList.add('warn');
     li.append(t);
     if (plan.caps.length > 1) { // with several lines each one can be cut as an insert or flat
@@ -166,14 +175,18 @@ export function capPins(part, cap, co) {
   return ok;
 }
 
-function selectionField(T) {
+// Display field per vertex (0..1) of the selection. With base, only that label (the brush strokes are drawn
+// exactly on top, see exactBrush).
+function selectionField(T, base = null) {
+  const L = base || reg.lab;
   const nV = T.pos.length / 3, sum = new Float32Array(nV), tot = new Float32Array(nV);
-  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (reg.lab[f]) sum[v] += a; } }
+  for (let f = 0; f < T.nT; f++) { const a = T.area[f]; for (let k = 0; k < 3; k++) { const v = T.tri[f * 3 + k]; tot[v] += a; if (L[f]) sum[v] += a; } }
   let w = new Float32Array(nV); for (let v = 0; v < nV; v++) w[v] = tot[v] ? sum[v] / tot[v] : 0;
   // average once, only at the boundary
   const acc = new Float32Array(nV), cnt = new Float32Array(nV);
   for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; const m = (w[a] + w[b] + w[c]) / 3; acc[a] += m; acc[b] += m; acc[c] += m; cnt[a]++; cnt[b]++; cnt[c]++; }
   for (let v = 0; v < nV; v++) if (w[v] > 0 && w[v] < 1 && cnt[v]) w[v] = 0.5 * w[v] + 0.5 * acc[v] / cnt[v];
+  if (base) return w;
   // Painted strokes: their real brush field instead of triangle averaging (also after releasing)
   let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
   const exact = true;
@@ -220,6 +233,88 @@ function selectionField(T) {
   }
   return w;
 }
+// Brush strokes with their exact round edge: each triangle under the strokes is clipped at the edge on a fine grid
+// (only for the display, see strokePatch), so the coloured area and the line end where the brush really painted,
+// also when the brush is smaller than the triangles of the working mesh. Below the strokes lies what the magic wand selected
+// (snapped as when cutting). Returns null where that is not known (lasso or earlier strokes below), then the
+// triangle display applies; so it does for brushes far larger than the triangles.
+const objIds = new WeakMap(); let objNext = 1;
+const objId = (o) => { if (!o) return 0; let i = objIds.get(o); if (!i) { i = objNext++; objIds.set(o, i); } return i; };
+let exactCache = null;
+// Distance field per stroke, kept between frames
+const fieldCache = new WeakMap();
+function strokeFieldOf(s, reach) {
+  const c = fieldCache.get(s.stamps);
+  // the field takes on brush points added to a stroke being painted by itself
+  if (c && c.r === s.r && c.reach === reach) return c.f;
+  const f = R.strokeField(s.stamps, s.r, reach); fieldCache.set(s.stamps, { r: s.r, reach, f });
+  return f;
+}
+function exactBase(T, lastOther) {
+  if (lastOther < 0) return exactBase.zero && exactBase.zero.length === T.nT ? exactBase.zero : (exactBase.zero = new Uint8Array(T.nT));
+  for (let i = 0; i <= lastOther; i++) if (reg.ops[i].kind !== 'wand' && reg.ops[i].kind !== 'part') return null;
+  const key = wandOpsKey(T);
+  if (reg.wandBase && reg.wandBase.key === key && reg.wandBase.lab.length === T.nT) return reg.wandBase.lab;
+  if (!(exactBase.raw && exactBase.raw.key === key)) exactBase.raw = { key, lab: applyOps(T, true) };
+  return exactBase.raw.lab;
+}
+function exactInputs(T) {
+  let lastOther = -1; reg.ops.forEach((o, i) => { if (o.kind !== 'brush') lastOther = i; });
+  const ops = reg.ops.filter((o, i) => o.kind === 'brush' && i > lastOther && o.stamps && o.stamps.length && o.r > 0);
+  const strokes = ops.map((o) => ({ stamps: o.stamps, r: o.r, op: o.op, faces: o.faces }));
+  if (brush.active && brush.part === reg.partIdx && brush.stamps && brush.stamps.length) strokes.push({ stamps: brush.stamps, r: brush.r, op: brush.op, faces: brush.faces });
+  if (!strokes.length || ops.length !== reg.ops.filter((o) => o.kind === 'brush').length) return null;
+  // A brush much larger than the triangles already shows a round edge on the triangle display (and costs less
+  // per frame); the exact edge is needed where the brush comes close to the triangle size
+  if (Math.min(...strokes.map((s) => s.r)) > 4 * T.refLen) return null;
+  const base = exactBase(T, lastOther); if (!base) return null;
+  return { strokes, base };
+}
+function exactBrush(part, T, { strokes, base }) {
+  const reach = 3 * (T.refLen || 0.5);
+  const fs = strokes.map((s) => ({ f: strokeFieldOf(s, reach + s.r), sub: s.op === 'sub' }));
+  const rMin = Math.min(...strokes.map((s) => s.r)), h = Math.max(T.refLen / 8, Math.min(rMin * 0.4, T.refLen));
+  const lift = part.hi ? T.refLen * 0.3 : 0, liftLine = part.hi ? T.refLen * 0.35 : T.refLen * 0.05;
+  // Per triangle the result is kept; while a stroke grows only the triangles near its new part are redone
+  const key = T.uid + '|' + objId(base) + '|' + h + '|' + lift + '|' + strokes.map((s) => objId(s.stamps) + ':' + s.r + ':' + s.op).join(',');
+  const lens = strokes.map((s) => s.stamps.length);
+  let c = exactCache;
+  const grown = c && c.key === key && lens.every((n, i) => n >= c.lens[i]);
+  if (!grown) c = exactCache = { key, lens, parts: new Map(), res: null };
+  const zone = R.faceRing(T, strokes.map((s) => s.faces));
+  // boxes around the new parts of the strokes
+  const boxes = [];
+  if (grown) strokes.forEach((s, i) => {
+    if (lens[i] === c.lens[i]) return;
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity], e = s.r + 2 * reach;
+    for (let k = Math.max(0, c.lens[i] - 1); k < lens[i]; k++) for (let q = 0; q < 3; q++) { mn[q] = Math.min(mn[q], s.stamps[k][q] - e); mx[q] = Math.max(mx[q], s.stamps[k][q] + e); }
+    boxes.push([mn, mx]);
+  });
+  const dirty = (f) => boxes.some(([mn, mx]) => { const x = T.cen[f * 3], y = T.cen[f * 3 + 1], z = T.cen[f * 3 + 2]; return x >= mn[0] && y >= mn[1] && z >= mn[2] && x <= mx[0] && y <= mx[1] && z <= mx[2]; });
+  const vn = topoNormals(T);
+  let changed = !grown || !c.res;
+  for (let f = 0; f < T.nT; f++) {
+    if (!zone[f]) { if (c.parts.has(f)) { c.parts.delete(f); changed = true; } continue; }
+    if (c.parts.has(f) && !dirty(f)) continue;
+    const fill = { pos: [], nrm: [] }, line = [];
+    R.strokePatch(T, f, vn, fs, !!base[f], h, lift, liftLine, fill, line);
+    c.parts.set(f, fill.pos.length || line.length ? { pos: fill.pos, nrm: fill.nrm, line } : null);
+    changed = true;
+  }
+  c.lens = lens;
+  if (!changed) return c.res;
+  let nf = 0, nl = 0; for (const v of c.parts.values()) if (v) { nf += v.pos.length; nl += v.line.length; }
+  const pos = new Float32Array(nf), nrm = new Float32Array(nf), line = new Float32Array(nl);
+  let i = 0, j = 0; for (const v of c.parts.values()) if (v) { pos.set(v.pos, i); nrm.set(v.nrm, i); i += v.pos.length; line.set(v.line, j); j += v.line.length; }
+  if (c.res && c.res.mesh) c.res.mesh.geometry.dispose();
+  let mesh = null;
+  if (nf) {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
+  }
+  c.res = { zone, mesh, line };
+  return c.res;
+}
 export let activeOverlay = null;
 function regionOverlay(part, T) {
   if (T.ov) { activeOverlay = T.ov; return T.ov; }
@@ -243,27 +338,53 @@ function regionOverlay(part, T) {
 const pathOp = () => (reg.ops.length === 1 && reg.ops[0].kind === 'lasso' && reg.ops[0].op !== 'sub' && Array.isArray(reg.ops[0].straight) && reg.ops[0].straight.every(Boolean) ? reg.ops[0] : null);
 const pathStrokes = () => reg.plan && reg.tool === 'path' && reg.lasso.closed && reg.lasso.nrm && reg.lasso.nrm.length === reg.lasso.segs.length && pathOp();
 const pathOnly = () => pathStrokes() && !reg.plan.caps.some((c) => c.flushLine);
+// Several paths (e.g. a converted magic wand selection with more than one line): shown the same exact way
+const pathOpsAll = () => (reg.ops.length > 1 && reg.ops.every((o) => o.kind === 'lasso' && Array.isArray(o.straight) && o.straight.every(Boolean)) ? reg.ops : null);
 // A path selection is shown on a copy of the working mesh whose triangles are split along the strokes, so the
 // coloured area ends exactly at the line instead of at the nearest triangle edges
 let pathArea = null;
-function pathAreaMesh(part, T, op) {
-  const key = (T.uid || 0) + '|' + JSON.stringify(op.pts) + '|' + JSON.stringify(op.straight);
+function pathAreaMesh(part, T, ops) {
+  const key = (T.uid || 0) + '|' + JSON.stringify(ops.map((o) => [o.pts, o.straight, o.op, o.grp, o.faces.length]));
   if (pathArea && pathArea.key === key) return pathArea.mesh;
   if (pathArea && pathArea.mesh) { pathArea.mesh.geometry.dispose(); }
-  pathArea = { key, mesh: null };
+  pathArea = { key, mesh: null, lines: null, note: 'fail' };
   let sp = null;
-  try { sp = R.splitAlongPaths(T, [{ pts: op.pts, nrm: op.straight }]); } catch (e) { sp = null; }
-  if (!sp || !sp.loops[0]) { return null; }
+  try { sp = R.splitAlongPaths(T, ops.map((o) => ({ pts: o.pts, nrm: o.straight }))); } catch (e) { sp = null; }
+  if (!sp || ops.some((o, i) => !sp.loops[i])) { return null; }
+  pathArea.note = sp.rough ? 'rough' : sp.loopsCut ? 'loop' : null; pathArea.rough = sp.rough || 0;
   const T2 = R.buildTopo({ numProp: 3, vertProperties: sp.pos, triVerts: sp.tri });
-  const pref = new Uint8Array(T2.nT); for (let f = 0; f < T2.nT; f++) pref[f] = reg.lab[sp.parent[f]] ? 1 : 0;
-  const lab = R.regionFromLoop(T2, sp.loops[0], pref);
-  if (!lab) return null;
-  const vn = R.vertexNormals(T2), lift = part.hi ? T.refLen * 0.2 : 0, used = new Int32Array(sp.pos.length / 3).fill(-1), pos = [], nrm = [], idx = [];
+  let lab;
+  if (ops.length === 1) {
+    const pref = new Uint8Array(T2.nT); for (let f = 0; f < T2.nT; f++) pref[f] = reg.lab[sp.parent[f]] ? 1 : 0;
+    lab = R.regionFromLoop(T2, sp.loops[0], pref);
+    if (!lab || R.labelOverlap(T2, lab, pref) <= 0.5) { pathArea.note = 'fail'; return null; }
+  } else {
+    // same steps as the cut: every path takes the side its operation chose, in order, adding or subtracting;
+    // the lines of a band are borders together
+    lab = new Uint8Array(T2.nT);
+    const inOp = new Uint8Array(T.nT);
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i]; inOp.fill(0); for (const f of o.faces) inOp[f] = 1;
+      const pref = new Uint8Array(T2.nT); for (let f = 0; f < T2.nT; f++) pref[f] = inOp[sp.parent[f]];
+      const band = o.grp >= 0 ? ops.map((x, k) => (k !== i && x.grp === o.grp ? sp.loops[k] : null)).filter(Boolean) : null;
+      let li = R.regionFromLoop(T2, sp.loops[i], pref, band);
+      if (!li || R.labelOverlap(T2, li, pref) <= 0.5) { li = pref; pathArea.note = 'fail'; }
+      for (let f = 0; f < T2.nT; f++) if (li[f]) lab[f] = o.op === 'sub' ? 0 : 1;
+    }
+  }
+  // Normals from the unsplit triangles: the split leaves slivers whose own normals point anywhere, and lifting along
+  // them made the area stick out past the line in a jagged seam. On the line itself the area is not lifted, so it
+  // ends exactly there.
+  const vn = new Float32Array(sp.pos.length);
+  for (let f = 0; f < T2.nT; f++) { const pf = sp.parent[f]; for (let k = 0; k < 3; k++) { const v = sp.tri[f * 3 + k]; for (let j = 0; j < 3; j++) vn[v * 3 + j] += T.nrm[pf * 3 + j] * T.area[pf]; } }
+  for (let v = 0; v < vn.length / 3; v++) { const l = Math.hypot(vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]) || 1; vn[v * 3] /= l; vn[v * 3 + 1] /= l; vn[v * 3 + 2] /= l; }
+  const onLine = new Uint8Array(sp.pos.length / 3); for (const lp of sp.loops) for (const v of lp) onLine[v] = 1;
+  const lift0 = part.hi ? T.refLen * 0.2 : 0, used = new Int32Array(sp.pos.length / 3).fill(-1), pos = [], nrm = [], idx = [];
   for (let f = 0; f < T2.nT; f++) {
     if (!lab[f]) continue;
     for (let k = 0; k < 3; k++) {
       const v = sp.tri[f * 3 + k];
-      if (used[v] < 0) { used[v] = pos.length / 3; for (let j = 0; j < 3; j++) { pos.push(sp.pos[v * 3 + j] + vn[v * 3 + j] * lift); nrm.push(vn[v * 3 + j]); } }
+      if (used[v] < 0) { used[v] = pos.length / 3; const lift = onLine[v] ? 0 : lift0; for (let j = 0; j < 3; j++) { pos.push(sp.pos[v * 3 + j] + vn[v * 3 + j] * lift); nrm.push(vn[v * 3 + j]); } }
       idx.push(used[v]);
     }
   }
@@ -271,15 +392,28 @@ function pathAreaMesh(part, T, op) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3)); g.setIndex(idx);
   const mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
   pathArea.mesh = mesh;
+  // the lines exactly as they will be cut
+  const ll = 0; // drawn without depth test, like the strokes of a single path
+  pathArea.lines = sp.loops.map((lp) => lp.map((v) => [sp.pos[v * 3] + vn[v * 3] * ll, sp.pos[v * 3 + 1] + vn[v * 3 + 1] * ll, sp.pos[v * 3 + 2] + vn[v * 3 + 2] * ll]));
   return mesh;
 }
+// A hint for the status line when the path line could not be followed exactly everywhere
+export function pathPreviewNote() {
+  if (!pathArea || !(pathOp() || pathOpsAll())) return '';
+  if (pathArea.note === 'rough') return tln(pathArea.rough, 'An einer Stelle lässt sich die Linie nicht über die Fläche verfolgen (z. B. über eine scharfe Kante), dort folgt sie den Dreieckskanten. Einen Punkt dort verschieben oder einfügen.', 'An {n} Stellen lässt sich die Linie nicht über die Fläche verfolgen (z. B. über eine scharfe Kante), dort folgt sie den Dreieckskanten. Einen Punkt dort verschieben oder einfügen.');
+  if (pathArea.note === 'loop') return tl('Die Linie kreuzt sich an einer Stelle selbst, die kleine Schlaufe dort wird weggelassen.');
+  if (pathArea.note === 'fail') return tl('Die Linie kreuzt sich selbst oder eine andere Linie, die Vorschau zeigt sie deshalb nur ungefähr. Einen Punkt in der Nähe der Kreuzung verschieben.');
+  return '';
+}
+// For tests: is the selection shown exactly along the path lines, and with how many lines
+export const pathPreviewState = () => ({ exact: !!(pathArea && pathArea.mesh && previewGroup.children.includes(pathArea.mesh)), lines: pathArea && pathArea.lines ? pathArea.lines.length : 0, note: pathArea ? pathArea.note : null });
 export function renderRegionPreview() {
   const part = state.parts[reg.partIdx];
   if (!part || !part.topo) return;
   const T = part.topo, off = part.mesh.position;
   const s = C.bbox(part.m).size; const rMark = Math.max(0.4, Math.hypot(...s) / 320);
   for (const sd of reg.tool === 'auto' ? reg.seeds : []) {
-    const mk = new THREE.Mesh(new THREE.SphereGeometry(rMark, 16, 12), new THREE.MeshBasicMaterial({ color: sd.label ? 0x22c55e : 0xef4444, depthTest: false }));
+    const mk = screenDot([0, 0, 0], sd.label ? 0x22c55e : 0xef4444, 9);
     mk.position.set(...sd.p).add(off); mk.renderOrder = 12; previewGroup.add(mk);
   }
   if (lassoLike(reg.tool)) drawLasso(part, T, off, rMark);
@@ -287,18 +421,26 @@ export function renderRegionPreview() {
   // Colour the selected area
   // Smooth-shaded and slightly lifted above the surface, so it stays visible above the finer original
   // The area is a fixed mesh uploaded to the GPU only once; per frame only opacity and the triangle list change.
-  const pop = pathOp(), pm = pop && !(brush.active && brush.part === reg.partIdx) ? pathAreaMesh(part, T, pop) : null;
+  const pop = pathOp(), pops = pop ? [pop] : pathOpsAll(), pm = pops && !(brush.active && brush.part === reg.partIdx) ? pathAreaMesh(part, T, pops) : null;
+  const multiLines = pm && !pop && pathArea && pathArea.lines;
   if (pm) {
     if (activeOverlay) activeOverlay.mesh.visible = false;
     pm.material = new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
     pm.position.copy(off); previewGroup.add(pm);
   }
   const ov = regionOverlay(part, T);
-  const w = selectionField(T);
+  const exIn = !pm && !window.__noExactBrush ? exactInputs(T) : null;
+  let w = selectionField(T, exIn ? exIn.base : null), ex = null;
+  if (exIn) { try { ex = exactBrush(part, T, exIn); } catch (e) { console.warn('exact brush preview failed', e); ex = null; w = selectionField(T); } }
+  if (ex && ex.mesh) {
+    ex.mesh.material = new THREE.MeshStandardMaterial({ color: 0x38d6ff, emissive: 0x0a4a5c, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+    ex.mesh.position.copy(off); previewGroup.add(ex.mesh);
+  }
   const nV = w.length, col = ov.col.array, idx = ov.idx.array;
   for (let v = 0; v < nV; v++) col[v * 4 + 3] = Math.round(Math.min(1, Math.max(0, w[v])) * 255);
   let n = 0;
-  for (let f = 0; f < T.nT; f++) { const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
+  const skip = ex ? ex.zone : null;
+  for (let f = 0; f < T.nT; f++) { if (skip && skip[f]) continue; const a = T.tri[f * 3], b = T.tri[f * 3 + 1], c = T.tri[f * 3 + 2]; if (w[a] > 0.02 || w[b] > 0.02 || w[c] > 0.02) { idx[n++] = a; idx[n++] = b; idx[n++] = c; } }
   ov.col.needsUpdate = true;
   ov.idx.clearUpdateRanges(); ov.idx.addUpdateRange(0, Math.max(1, n)); ov.idx.needsUpdate = true;
   ov.g.setDrawRange(0, n);
@@ -308,8 +450,9 @@ export function renderRegionPreview() {
   const hasBrush = reg.ops.some((o) => o.kind === 'brush');
   if (hasBrush) {
     // With the brush: show the line where the round edge really lies (across the triangles)
-    const vn = topoNormals(T), seg = R.isoSegments(T, w), arr = new Float32Array(seg.length * 3);
+    const vn = topoNormals(T), seg = R.isoSegments(T, w, 0.5, skip), nx = ex ? ex.line.length : 0, arr = new Float32Array(seg.length * 3 + nx);
     seg.forEach((p, i) => { const a = p[3], b = p[4]; for (let k = 0; k < 3; k++) arr[i * 3 + k] = p[k] + (vn[a * 3 + k] + vn[b * 3 + k]) * 0.5 * lift; });
+    if (nx) arr.set(ex.line, seg.length * 3);
     const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const l = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff })); l.position.copy(off); l.renderOrder = 9; previewGroup.add(l);
   } else if (pathOnly()) {
@@ -328,19 +471,29 @@ export function renderRegionPreview() {
         // The stub lies inside the model and is drawn through it: a faint body for direction and length, its end
         // and edges, and in front the outline where it enters the rest (the size of the receptacle), so it can be
         // judged against the line around it
+        const n0 = previewGroup.children.length, ghost = stubGhostWanted();
         if (fc.flushSolid) {
           const g3 = new THREE.BufferGeometry(); g3.setAttribute('position', new THREE.BufferAttribute(fc.flushSolid, 3)); g3.computeVertexNormals();
-          const sm = new THREE.Mesh(g3, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-          sm.position.copy(off); sm.renderOrder = 10; previewGroup.add(sm);
+          // in the glass view (stub settings open) the stub is drawn solid and shaded
+          const sm = new THREE.Mesh(g3, ghost ? new THREE.MeshLambertMaterial({ color: 0xff8c1a, emissive: 0x552200, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, side: THREE.DoubleSide }) : new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+          sm.position.copy(off); sm.renderOrder = ghost ? 20 : 10; previewGroup.add(sm);
+          if (ghost) setStubGhost(true);
         }
         segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffb347, depthTest: false, transparent: true, opacity: 0.7 }), 10);
         if (fc.flushTop) segs(fc.flushTop, new THREE.LineBasicMaterial({ color: 0xffd27a, depthTest: false }), 11);
+        // a rectangle stub gets handles; its body and edges follow a drag at once
+        if (ghost && fc.flushSolid) addStubHandle(fc.flush, off, previewGroup.children.slice(n0));
       }
       if (!sunk) return; // sunk: the line itself stays the visible seam and is drawn as well
     }
     if (pathStrokes()) {
       // sunk stub with a path line: the visible seam is the drawn strokes themselves
       if (li === 0) { const L = reg.lasso, n = L.pts.length; L.segs.forEach((sg, i) => { if (sg && L.nrm[i]) previewGroup.add(strokeLines(T, L.pts[i].p, L.pts[(i + 1) % n].p, L.nrm[i], sg, off, 0xffffff, 9)); }); }
+      return;
+    }
+    if (multiLines) {
+      // several paths: the lines on the split surface instead of the triangle edges of the plan
+      if (li === 0) for (const lp of multiLines) { const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(lp.map((q) => new THREE.Vector3(q[0], q[1], q[2]).add(off))), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false })); l.renderOrder = 9; previewGroup.add(l); }
       return;
     }
     const Pp = reg.plan.T.pos;
@@ -357,7 +510,9 @@ export function renderRegionPreview() {
     const cm = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0x2ee59d, transparent: true, opacity: placing ? 0.9 : 0.75, side: THREE.DoubleSide, depthWrite: false, depthTest: !placing }));
     cm.position.copy(off); cm.renderOrder = placing ? 12 : 8; cm.userData.capIdx = i; previewGroup.add(cm);
     // The stub body already shows the end face
-    if (!placing && cap.flush && cap.flush.sunk && cap.flushSolid) cm.visible = false;
+    // With a stub the cut face is the stub, not the cap over the line: on a steep line that cap can bulge out of
+    // the surface beside the line and showed there as a green strip that is never cut
+    if (!placing && cap.flush && cap.flush.sunk && (cap.flushSolid || !cap.flush.tooSmall)) cm.visible = false;
     const ty = capTypeAt(i);
     if (CONN_TYPES.includes(ty) && !JOINT_TYPES.includes(ty)) {
       const co = capConn(ty, cap);

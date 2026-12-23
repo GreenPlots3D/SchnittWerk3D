@@ -12,6 +12,7 @@ import { renderRegionPanel } from './region-preview.js';
 import { refreshAll, setMode, updateHint } from './modes.js';
 import { renderPalette, setBucket, setPaintActive } from './paint.js';
 import { tl } from '../i18n.js';
+import { recutEnd } from './recut.js';
 
 export let restoring = false; // true while an undo step is being restored
 const HIST_MAX = 150;
@@ -25,7 +26,8 @@ export function snapEdit(label) {
   return {
     kind: 'edit', label, mode: state.mode, tool: reg.tool, paint: !!reg.paint, partIdx: reg.partIdx,
     ops: reg.ops.slice(), seeds: reg.seeds.map((s) => ({ ...s })), capTypes: reg.capTypes.slice(),
-    lasso: { pts: reg.lasso.pts.map((q) => ({ ...q })), closed: reg.lasso.closed, flip: reg.lasso.flip, op: reg.lasso.op, opRef: reg.lasso.opRef },
+    lasso: { pts: reg.lasso.pts.map((q) => ({ ...q })), closed: reg.lasso.closed, flip: reg.lasso.flip, op: reg.lasso.op, opRef: reg.lasso.opRef, src: reg.lasso.src },
+    wandPath: reg.wandPath || null,
     conn: connState || connSnapshot(),
     manual: JSON.parse(JSON.stringify(reg.manual)), planePins: state.planePins ? JSON.parse(JSON.stringify(state.planePins)) : null,
     joint: jointSnapshot(), names: state.parts.map((p) => p.name),
@@ -44,6 +46,7 @@ export function trimHistory() { while (state.history.length > HIST_MAX) { const 
 // Call before a change
 export function pushEdit(label) {
   if (restoring) return;
+  recutEnd(); // the next editing step fixes an editable cut
   state.history.push(snapEdit(label)); state.redo = []; trimHistory(); updateUndoButtons();
 }
 // Connector fields: a series of changes in quick succession counts as one step
@@ -67,7 +70,8 @@ function restoreEdit(s) {
     reg.partIdx = part ? s.partIdx : -1;
     reg.ops = s.ops.slice(); reg.seeds = s.seeds.map((x) => ({ ...x })); reg.capTypes = s.capTypes.slice();
     reg.manual = JSON.parse(JSON.stringify(s.manual || [])); state.planePins = s.planePins ? JSON.parse(JSON.stringify(s.planePins)) : null;
-    reg.lasso = { pts: s.lasso.pts.map((q) => ({ ...q })), segs: [], closed: s.lasso.closed, flip: s.lasso.flip, op: s.lasso.op || 'add', opRef: s.lasso.opRef ?? -1 };
+    reg.lasso = { pts: s.lasso.pts.map((q) => ({ ...q })), segs: [], closed: s.lasso.closed, flip: s.lasso.flip, op: s.lasso.op || 'add', opRef: s.lasso.opRef ?? -1, src: s.lasso.src };
+    reg.wandPath = s.wandPath || null;
     syncLassoOpButtons();
     if (part && s.partIdx !== state.selected) { state.selected = s.partIdx; rebuildMeshes(); renderPartList(); }
     updateConnBox(); setConnState(connSnapshot());
@@ -93,6 +97,7 @@ function applyEntry(h) {
 export function undoStep() {
   if (state.working) return;
   const h = state.history.pop(); if (!h) return;
+  recutEnd();
   state.redo.push(counterSnap(h));
   applyEntry(h); updateUndoButtons();
   status(tl('Rückgängig: {what}.', { what: h.label || tl('Schritt') }), 'info');
@@ -100,6 +105,7 @@ export function undoStep() {
 export function redoStep() {
   if (state.working) return;
   const h = state.redo.pop(); if (!h) return;
+  recutEnd();
   state.history.push(counterSnap(h));
   applyEntry(h); updateUndoButtons();
   status(tl('Wiederhergestellt: {what}.', { what: h.label || tl('Schritt') }), 'info');

@@ -41,7 +41,13 @@ function fineLabels(d, split) {
     say(tl('Trenne die Dreiecke entlang des Pfads …'));
     try {
       const sp = R.splitAlongPaths(H, pathOps.map((L) => ({ pts: L.pts, nrm: L.straight })));
-      if (sp) { H = R.buildTopo({ numProp: 3, vertProperties: sp.pos, triVerts: sp.tri }); pathLoops = new Map(pathOps.map((L, i) => [L, sp.loops[i]])); }
+      // a line that had to follow triangle edges somewhere, or a split that left an open edge, is laid onto the
+      // original the usual way instead
+      if (sp && !sp.rough) {
+        const H2 = R.buildTopo({ numProp: 3, vertProperties: sp.pos, triVerts: sp.tri });
+        const open = (M) => { for (let i = 0; i < M.nT * 3; i++) if (M.nbr[i] < 0) return true; return false; };
+        if (!open(H2) || open(H)) { H = H2; pathLoops = new Map(pathOps.map((L, i) => [L, sp.loops[i]])); }
+      }
     } catch (e) { pathLoops = null; }
   }
   let hl = R.transferLabels(T, d.lab, H);
@@ -65,7 +71,30 @@ function fineLabels(d, split) {
     const mr = R.transferLabels(T, reach, H), me = R.transferLabels(T, erase, H);
     for (let f = 0; f < H.nT; f++) if (mr[f] || me[f]) hl[f] = wf[f] && (hl[f] || me[f]) ? 1 : 0;
   }
-  for (const Bs of d.brushes || []) {
+  // Cutting: split the triangles of the original along the round edges of the strokes, so the cut follows the
+  // brush exactly instead of the triangles of the original (path lines keep their own split vertices)
+  const exact = split && !pathLoops && (d.brushes || []).some((Bs) => Bs.stamps && Bs.stamps.length && Bs.r > 0);
+  let exactDone = false;
+  if (exact) {
+    say(tl('Teile die Dreiecke am Pinselrand …'));
+    try {
+      const zone = new Uint8Array(H.nT), strokes = [];
+      for (const Bs of d.brushes) {
+        if (!(Bs.stamps && Bs.stamps.length && Bs.r > 0)) continue;
+        const dil = R.faceRing(T, [Bs.faces]);
+        const mask = R.transferLabels(T, dil, H); for (let f = 0; f < H.nT; f++) if (mask[f]) zone[f] = 1;
+        strokes.push({ f: R.strokeField(Bs.stamps, Bs.r, 3 * (H.refLen || 1) + Bs.r), mask, sub: Bs.op === 'sub' });
+      }
+      const r0 = Math.min(...d.brushes.filter((Bs) => Bs.r > 0).map((Bs) => Bs.r));
+      const hl0 = Math.max((H.refLen || 1) / 8, Math.min(r0 * 0.4, H.refLen || 1));
+      const sp = R.splitAlongStrokes(H, zone, strokes, { h: hl0, full: true, maxTris: H.nT + 6e6 });
+      const pos = new Float64Array(H.pos.length + sp.newPos.length); pos.set(H.pos); pos.set(sp.newPos, H.pos.length);
+      const lab2 = R.strokeLabels(sp, hl, strokes);
+      H = R.buildTopo({ numProp: 3, vertProperties: pos, triVerts: sp.tri }); H.refHOverride = d.refH;
+      hl = lab2; exactDone = true;
+    } catch (e) { console.warn('exact brush edge failed', e); }
+  }
+  for (const Bs of exactDone ? [] : d.brushes || []) {
     const labS = new Uint8Array(T.nT); for (const f of Bs.faces) labS[f] = 1;
     let m = R.transferLabels(T, labS, H);
     // real brush path instead of coarse triangles: smooth edge on the original
@@ -84,7 +113,15 @@ function fineLabels(d, split) {
     const labS = new Uint8Array(T.nT); for (const f of L.faces) labS[f] = 1;
     const pref = R.transferLabels(T, labS, H);
     let fine = null;
-    if (pathLoops && pathLoops.has(L)) { const lab = R.regionFromLoop(H, pathLoops.get(L), pref); if (lab) fine = { lab }; }
+    if (pathLoops && pathLoops.has(L)) {
+      // lines of a band are borders together (one line alone may not divide the surface)
+      const band = L.grp >= 0 ? pathOps.filter((x) => x !== L && x.grp === L.grp).map((x) => pathLoops.get(x)) : null;
+      const lab = R.regionFromLoop(H, pathLoops.get(L), pref, band);
+      // a loop that does not close on the original (e.g. a stretch that had to follow triangle edges) can give
+      // the wrong side or nothing: then the line is laid onto the original the usual way
+      if (lab && R.labelOverlap(H, lab, pref) > 0.5) fine = { lab };
+      else return fineLabels(d, false);
+    }
     if (!fine) try { fine = R.lassoOnFine(H, L.pts, L.line, L.tube, pref, !!L.free, L.straight || false); } catch (e) { fine = null; }
     const src = fine && fine.lab ? fine.lab : pref;
     for (let f = 0; f < H.nT; f++) if (src[f]) hl[f] = L.op === 'sub' ? 0 : 1;
@@ -123,7 +160,7 @@ function cutJob(d) {
     regionLo = { T: TL, check };
     // On the original the strokes are already painted with their round edge (brushOnFine); the triangle lists of
     // the strokes belong to the working mesh
-    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), brushes: null });
+    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), brushes: null, preview: false });
     const opts = plan.caps.map((hc) => {
       let bi = 0, bd = Infinity;
       d.caps.forEach((c, i) => { const dd = Math.hypot(c.center[0] - hc.center[0], c.center[1] - hc.center[1], c.center[2] - hc.center[2]); if (dd < bd) { bd = dd; bi = i; } });
@@ -136,7 +173,7 @@ function cutJob(d) {
     body = fromArrays(d.hi);
     say(tl('Schneide das Original …'));
     if (kind === 'plane') res = C.cutPlane(body, d.normal, d.offset, conn);
-    else if (kind === 'contour') res = C.cutContour(body, d.view, d.pts, d.closed, d.gap, conn);
+    else if (kind === 'contour') res = C.cutContour(body, d.view, d.pts, d.closed, d.gap, conn, contourLim(d));
     else if (kind === 'pick') {
       const cand = C.makeCandidate(body, { normal: d.normal, point: d.point, seed: d.seed });
       if (!cand) throw new Error(tl('Der Schnitt ließ sich am Original nicht ausführen. Den Vorschlag etwas verschieben.'));
@@ -151,7 +188,7 @@ function cutJob(d) {
   if (kind === 'region' && regionLo && d.loInWorker) {
     // Working-mesh parts (without connectors) here instead of afterwards in the window
     say(tl('Schneide das Rechennetz …'));
-    try { const pl = R.planRegionCutSafe(regionLo.T, d.lab, d.line || {}); lrRegion = R.executeRegionCut(regionLo.check, regionLo.T, pl, pl.caps.map(() => ({ type: 'flat' })), null); } catch (e) { lrRegion = null; }
+    try { const pl = R.planRegionCutSafe(regionLo.T, d.lab, { ...(d.line || {}), preview: false }); lrRegion = R.executeRegionCut(regionLo.check, regionLo.T, pl, pl.caps.map(() => ({ type: 'flat' })), null); } catch (e) { lrRegion = null; }
   }
   regionLo = null;
   if (d.lo && (kind !== 'region' || lrRegion) && kind !== 'auto' && kind !== 'chop') {
@@ -160,7 +197,7 @@ function cutJob(d) {
     let lr = lrRegion;
     if (!lr) try {
       if (kind === 'plane') lr = C.cutPlane(lb, d.normal, d.offset, null);
-      else if (kind === 'contour') lr = C.cutContour(lb, d.view, d.pts, d.closed, d.gap, null);
+      else if (kind === 'contour') lr = C.cutContour(lb, d.view, d.pts, d.closed, d.gap, null, contourLim(d));
       else if (kind === 'pick') { const k = C.makeCandidate(lb, { normal: d.normal, point: d.point, seed: d.seed }); if (k) { lr = { parts: [k.split.rest, k.split.branch] }; k.split.section.cs.delete(); } }
     } catch (e) { lr = null; }
     if (lr && lr.parts.length === res.parts.length) {
@@ -735,8 +772,20 @@ function regionPlanJob(d) {
   // compute the pin preview per separation line here (can be slow in the window for large cut faces)
   let previews = null;
   if (d.opt.capOpt && plan.caps.length) { try { previews = plan.caps.map((c) => R.capPreview(wandT, plan, c, d.opt.capOpt)); } catch (e) { previews = null; } }
+  // kept (with its own copies of what is handed over) so that a change of the stub settings alone only works out
+  // the stub again
+  lastPlan = { key: d.key, T0: wandT, plan: { ...plan, T: own ? { ...plan.T, pos: plan.T.pos.slice() } : plan.T, lab: plan.lab.slice() } };
   const out = { loops: plan.loops, caps: plan.caps, extra: plan.extra, lab: plan.lab, untangled: plan.untangled, pos: own ? plan.T.pos : null, previews, wandLab: plan.wandLab || null };
   postMessage({ type: 'done', plan: out }, own ? [out.lab.buffer, out.pos.buffer] : [out.lab.buffer]);
+}
+// Stub settings changed: the selection and its separation lines stay, only the stub is worked out again
+let lastPlan = null;
+function restubJob(d) {
+  if (!lastPlan || lastPlan.key !== d.key || lastPlan.T0 !== wandT || wandKey !== d.key) { postMessage({ type: 'done', caps: null }); return; }
+  const plan = R.restubPlan(lastPlan.T0, lastPlan.plan, d.line);
+  let previews = null;
+  if (d.capOpt && plan.caps.length) { try { previews = plan.caps.map((c) => R.capPreview(lastPlan.T0, plan, c, d.capOpt)); } catch (e) { previews = null; } }
+  postMessage({ type: 'done', caps: plan.caps, previews });
 }
 
 // Analyse the surface in advance: build the topology here, keep it (for magic wand clicks) and send a copy to
@@ -811,13 +860,28 @@ function suggestJob(d) {
 
 // Contour tool: outline of the selected part in the drawing view and the preview of the cutting tool. The part's
 // solid is kept between calls (key = part identity), so dragging points only sends the points.
-let contourBody = { key: null, m: null };
+let contourBody = { key: null, m: null, pos: null };
 function contourViewJob(d) {
-  if (d.pos) { if (contourBody.m) contourBody.m.delete(); contourBody = { key: d.key, m: fromArrays({ pos: d.pos, tri: d.tri }) }; }
+  if (d.pos) { if (contourBody.m) contourBody.m.delete(); contourBody = { key: d.key, m: fromArrays({ pos: d.pos, tri: d.tri }), pos: d.pos }; }
   if (contourBody.key !== d.key || !contourBody.m) { postMessage({ type: 'done', need: true }); return; }
   if (d.job === 'outline') { const o = C.projectOutline(contourBody.m, d.view); postMessage({ type: 'done', polys: o.polys, bb: o.bb }); return; }
-  const t = C.contourToolPreview(contourBody.m, d.view, d.pts, d.closed), a = toArrays(t); t.delete();
-  postMessage({ type: 'done', mesh: a }, [a.pos.buffer, a.tri.buffer]);
+  // depth-limited closed contour: the slab starts at the frontmost point of the model inside the contour
+  let lim = null;
+  if (d.closed && d.depth) {
+    lim = C.contourSlab(C.contourFront(contourBody.pos, d.view, d.pts), d.depth.offset, d.depth.depth);
+    if (!lim) { postMessage({ type: 'done', mesh: null, lim: null, empty: true }); return; }
+  }
+  const t = C.contourToolPreview(contourBody.m, d.view, d.pts, d.closed, lim), a = toArrays(t); t.delete();
+  postMessage({ type: 'done', mesh: a, lim }, [a.pos.buffer, a.tri.buffer]);
+}
+// Depth range of a cut job: the front measured in the preview (so the original and the working mesh are cut in the
+// same slab), or measured here if the preview did not deliver one
+function contourLim(d) {
+  if (!d.closed || !d.depth) return null;
+  const front = d.depth.front != null ? d.depth.front : C.contourFront((d.lo || d.hi).pos, d.view, d.pts);
+  const lim = C.contourSlab(front, d.depth.offset, d.depth.depth);
+  if (!lim) throw new Error(tl('Innerhalb der Kontur liegt kein Material. Die Kontur muss einen Teil des Modells umschließen.'));
+  return lim;
 }
 
 onmessage = async ({ data }) => {
@@ -825,6 +889,7 @@ onmessage = async ({ data }) => {
     if (!W) { W = await Module({ wasmBinary: data.wasm }); W.setup(); C.initCore(W); R.initRegion(W); K.initChop(W); B.initBedPose(W); initLocalJoint(W); }
     if (data.job === 'wand') { wandJob(data); return; }
     if (data.job === 'regionPlan') { regionPlanJob(data); return; }
+    if (data.job === 'restub') { restubJob(data); return; }
     if (data.job === 'lassoRegion') { lassoRegionJob(data); return; }
     if (data.job === 'topo') { topoJob(data); return; }
     if (data.job === 'insideGrid') { const grid = R.buildInsideGrid(data.P, data.I); postMessage({ type: 'done', grid }, [grid.start.buffer, grid.list.buffer]); return; }

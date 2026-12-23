@@ -12,20 +12,23 @@ import { builtRecs, joint, jointConn, jointPinsFull, jointRedraw, jprof, partLoA
 import { manualFor, setupConnectors } from './ui/connectors.js';
 import { camera, controls, previewGroup, renderer } from './ui/scene.js';
 import { hiArrays, hiManifold, partTriCount, realManifold } from './ui/mesh.js';
-import { paintWholePart, setupPaint } from './ui/paint.js';
+import { exportArrays, paintWholePart, setupPaint } from './ui/paint.js';
+import { workerCallSide } from './ui/workers.js';
 import { xfInfo, xfm, xfPending, xfRot, setupTransform } from './ui/transform.js';
 import { applyExplode, currentPlateLayout, plateGap, setupView } from './ui/view.js';
 import { hitAt, setupPointer } from './ui/pointer.js';
 import { cur } from './ui/parts.js';
 import { asList, autosaveNow, loadProject, setupProject } from './ui/project.js';
 import { planeOffset, setupCutPlane } from './ui/cut-plane.js';
-import { contourChanged, contourExtHit, xf, setupContour } from './ui/contour.js';
+import { contourChanged, contourDepth, contourExtHit, contourFollowing, contourShadeCover, xf, setupContour } from './ui/contour.js';
 import { lassoClick, lassoClose, setupLasso } from './ui/lasso.js';
+import { convertToPath, setupWandPath } from './ui/wand-path.js';
 import { brushCursor, setupBrush } from './ui/brush.js';
-import { insideGrid, insideRay, pointInside } from './ui/region-preview.js';
+import { insideGrid, insideRay, pathPreviewState, pointInside } from './ui/region-preview.js';
 import { setMode, setupModes } from './ui/modes.js';
 import { setupLoad } from './ui/load.js';
 import { setupCut } from './ui/cut.js';
+import { setupRecut } from './ui/recut.js';
 import { setupModeling } from './ui/modeling.js';
 import { setupSplit } from './ui/split.js';
 import { posesOf, rememberCuts, setupBed } from './ui/bed.js';
@@ -35,6 +38,9 @@ import { setupMaterials } from './ui/materials.js';
 import { setupSettings } from './ui/settings.js';
 import { setupHistory } from './ui/history.js';
 import { setupHandTool } from './ui/hand-tool.js';
+import { arrowScreens, setupPullArrows } from './ui/pull-arrow.js';
+import { setupStubHandles, stubHandleScreens } from './ui/stub-handles.js';
+import { depthHandleScreens, setupContourDepth } from './ui/contour-depth.js';
 import { setupPrinter } from './ui/printer.js';
 import { setupLayout } from './ui/layout.js';
 import { missingTexts, setupI18n, tl } from './i18n.js';
@@ -44,6 +50,7 @@ setupI18n();
 setupContext();
 setupPaint();
 setupCut();
+setupRecut();
 setupTransform();
 setupModeling();
 setupSplit();
@@ -56,6 +63,7 @@ setupContour();
 setupSuggest();
 setupRegionTool();
 setupLasso();
+setupWandPath();
 setupConnectors();
 setupBrush();
 setupModes();
@@ -65,6 +73,9 @@ setupJointTool();
 setupHistory();
 setupCutPlane();
 setupHandTool();
+setupPullArrows();
+setupStubHandles();
+setupContourDepth();
 setupPrinter();
 setupLoad();
 setupLayout();
@@ -91,10 +102,19 @@ setupLanguage();
 
 // For automated tests: world point -> screen coordinates
 window.__schnittwerk = {
+  get arrows() { return arrowScreens(); },
+  // Test helper: can part i be pulled out of part j straight along dir without running into it?
+  async slideFree(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return r.straight.free === Infinity; },
+  get pullDirs() { return state.parts.map((p) => p._pullDir && p._pullDir.map((v) => +v.toFixed(3))); },
+  get stubHandles() { return stubHandleScreens(); },
+  get depthHandles() { return depthHandleScreens(); },
+  get ghosted() { return state.parts.map((p) => !!(p.mesh && p.mesh.userData.preGhost)); },
+  setPull(i, v) { state.parts[i].pull = v; applyExplode(); },
+  get pulls() { return state.parts.map((p) => +(p.pull || 0).toFixed(2)); },
   i18nMissing: () => missingTexts(),
   // Test helper: for every part with a cut face towards a bigger part, the share of its displayed movement relative
   // to that part that goes along the face's pull direction (1 = straight off the face); smallest value and count
-  explodeCheck() { const P = state.parts, vol = P.map((p) => p.m.volume()); let min = Infinity, n = 0; P.forEach((p, i) => { const s = seamsOf(i).find((x) => vol[x.b] > vol[i]); if (!s || !p.mesh) return; const d = J.capPullDir(s.cap), q = P[s.b].mesh.position, r = [p.mesh.position.x - q.x, p.mesh.position.y - q.y, p.mesh.position.z - q.z], L = Math.hypot(...r); if (L < 1e-6) return; n++; min = Math.min(min, -(r[0] * d[0] + r[1] * d[1] + r[2] * d[2]) / L); }); return { n, min: n ? +min.toFixed(3) : null }; },
+  explodeCheck() { const P = state.parts, vol = P.map((p) => p.m.volume()); let min = Infinity, n = 0; P.forEach((p, i) => { const s = seamsOf(i).find((x) => vol[x.b] > vol[i]); if (!s || !p.mesh) return; const d = J.capExplodeDir(s.cap), q = P[s.b].mesh.position, r = [p.mesh.position.x - q.x, p.mesh.position.y - q.y, p.mesh.position.z - q.z], L = Math.hypot(...r); if (L < 1e-6) return; n++; min = Math.min(min, -(r[0] * d[0] + r[1] * d[1] + r[2] * d[2]) / L); }); return { n, min: n ? +min.toFixed(3) : null }; },
     async poses(i) { await rememberCuts(); const p = state.parts[i]; const ps = await posesOf(p); return { cuts: p.cutDirs || [], poses: [...ps], current: ps.current }; },
   get dowelList() { return state.dowels.map((d) => [d.label, d.count]); },
   get jointCo() { const co = jointConn(); return co && { r: co.radius, len: co.length, from: co.autoFrom, pins: joint.pins.length, ne: joint.cap && joint.cap.edges.length, nt: joint.cap && joint.cap.tris.length, area: joint.cap && Math.round(joint.cap.area) }; },
@@ -138,7 +158,7 @@ window.__schnittwerk = {
   get overlays() { return state.parts.map((p) => p.mesh ? p.mesh.children.length : -1); },
   get nTproxy() { return topoOf(cur()).nT; },
   get seeds() { return reg.seeds.map((s) => ({ face: s.face, label: s.label })); },
-  get parts() { return state.parts.map((p) => ({ name: p.name, tri: p.m.numTri(), vol: p.m.volume(), hiTri: p.hi ? partTriCount(p) : 0, hiVol: p.hi ? hiManifold(p).volume() : null, comps: hiManifold(p).decompose().map((x) => Math.round(x.volume())), bbox: C.bbox(p.m) })); },
+  get parts() { return state.parts.map((p) => ({ name: p.name, tri: p.m.numTri(), vol: p.m.volume(), hiTri: p.hi ? partTriCount(p) : 0, hiVol: p.hi ? hiManifold(p).volume() : null, pull: p.pull || 0, shown: p.mesh ? p.mesh.position.toArray().map((v) => +v.toFixed(2)) : null, comps: hiManifold(p).decompose().map((x) => Math.round(x.volume())), bbox: C.bbox(p.m) })); },
   overlapInfo(i, j) { const A = hiManifold(state.parts[i]), B = hiManifold(state.parts[j]); const I = A.intersect(B); const r = { a: A.volume(), aStat: A.status(), b: B.volume(), bStat: B.status(), aGenus: A.genus(), bGenus: B.genus(), comps: I.decompose().map((x) => +x.volume().toFixed(1)).sort((x, y) => x - y).slice(0, 12), u: A.add(B).volume() }; I.delete(); return r; },
   overlap(i, j) { const I = hiManifold(state.parts[i]).intersect(hiManifold(state.parts[j])); const v = I.volume(); I.delete(); return v; },
   get preview() { return previewGroup.children.length; },
@@ -158,6 +178,13 @@ window.__schnittwerk = {
   },
   lassoAdd(p) { const part = cur(); lassoClick(state.parts.indexOf(part), { point: new THREE.Vector3(...p).add(part.mesh.position), faceIndex: -1 }, { clientX: -1e4, clientY: -1e4 }); },
   lassoClose() { return lassoClose(); },
+  // Test helpers: magic wand selection to paths, and the converted paths (anchors and strokes per path)
+  wandToPath() { return convertToPath(); },
+  get pathPreview() { return pathPreviewState(); },
+  get wandPaths() { return reg.ops.filter((o) => o.meta).map((o) => ({ op: o.op, anchors: o.meta.filter((m) => m & 1).length, strokes: o.pts.length, sharp: o.meta.filter((m) => m & 2).length, hand: o.meta.filter((m) => m & 4).length })); },
+  wandPathPts(i) { const o = reg.ops.filter((x) => x.meta)[i]; return o ? o.pts : null; },
+  get wandPathActive() { return { opRef: reg.lasso.opRef, anchors: reg.lasso.pts.filter((q) => q.anchor).map((q) => q.p), pts: reg.lasso.pts.map((q) => ({ p: q.p, a: !!q.anchor, h: !!q.hand })), tool: reg.tool, wandPath: !!reg.wandPath, sel: reg.lab ? reg.lab.reduce((s, x) => s + x, 0) : 0 }; },
+  hitPoint(x, y) { const h = hitAt({ clientX: x, clientY: y }); return h ? { p: h.point.toArray(), face: h.faceIndex } : null; },
   get caps() { return reg.plan ? reg.plan.caps.map((c, i) => ({ center: c.center, manual: manualFor(c) ? manualFor(c).pts.length : null })) : []; },
   get planeOff() { return planeOffset(); },
   get lassoPts() { return reg.lasso.pts.map((q) => q.p); },
@@ -190,12 +217,18 @@ window.__schnittwerk = {
   get labKept() { const a = window.__labKeep, b = reg.lab; if (!a || !b) return null; let n = 0, k = 0; for (let f = 0; f < a.length; f++) if (a[f]) { n++; if (b[f]) k++; } return { before: n, kept: k }; },
   get selStats() { if (!reg.sel || !reg.lab) return null; let s = 0, l = 0, lost = 0; for (let f = 0; f < reg.sel.length; f++) { s += reg.sel[f]; l += reg.lab[f]; if (reg.sel[f] && !reg.lab[f]) lost++; } return { sel: s, lab: l, lost, caps: reg.plan ? reg.plan.caps.length : 0 }; },
   setContour(pts, closed) { state.pts = pts.map((q) => q.slice()); $('closed').checked = !!closed; contourChanged(); },
-  get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
+  get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, sel: $('view').value, following: contourFollowing(), restore: !$('contourRestore').hidden, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
   contourPx(mm) { return xf ? xf.toPx(mm) : null; },
+  orbitStep(a) { const o = controls.target, p = camera.position.clone().sub(o); p.applyAxisAngle(new THREE.Vector3(0, 0, 1), a); camera.position.copy(o).add(p); controls.update(); },
+  cameraDir(d) { const o = controls.target, D = camera.position.distanceTo(o), v = new THREE.Vector3(...d).normalize(); camera.position.copy(o).addScaledVector(v, D); controls.update(); },
+  get contourShadeCover() { return contourShadeCover(); },
+  cameraBack() { camera.updateMatrixWorld(); const e = camera.matrixWorld.elements, l = Math.hypot(e[8], e[9], e[10]); return [e[8] / l, e[9] / l, e[10] / l]; },
+  get contourDepth() { return contourDepth(); },
   get contourExtHit() { return contourExtHit; },
   // vertices of part i in the frame of the drawing view (u, v), every k-th
-  partUV(i, k = 7) { const V = C.VIEWS[state.view], P = state.parts[i].m.pos, out = []; for (let j = 0; j < P.length; j += 3 * k) out.push([V.u[0] * P[j] + V.u[1] * P[j + 1] + V.u[2] * P[j + 2], V.v[0] * P[j] + V.v[1] * P[j + 1] + V.v[2] * P[j + 2]]); return out; },
-  get contourPreviewUV() { const V = C.VIEWS[state.view], out = []; for (const o of previewGroup.children) if (o.userData.contourTool && o.isMesh) { const a = o.geometry.getAttribute('position'); for (let j = 0; j < a.count; j++) out.push([V.u[0] * a.getX(j) + V.u[1] * a.getY(j) + V.u[2] * a.getZ(j), V.v[0] * a.getX(j) + V.v[1] * a.getY(j) + V.v[2] * a.getZ(j)]); } return out; },
+  partW(i) { const V = C.viewFrame(state.view), P = state.parts[i].m.pos; let lo = Infinity, hi = -Infinity; for (let j = 0; j < P.length; j += 3) { const w = V.w[0] * P[j] + V.w[1] * P[j + 1] + V.w[2] * P[j + 2]; lo = Math.min(lo, w); hi = Math.max(hi, w); } return [lo, hi]; },
+  partUV(i, k = 7) { const V = C.viewFrame(state.view), P = state.parts[i].m.pos, out = []; for (let j = 0; j < P.length; j += 3 * k) out.push([V.u[0] * P[j] + V.u[1] * P[j + 1] + V.u[2] * P[j + 2], V.v[0] * P[j] + V.v[1] * P[j + 1] + V.v[2] * P[j + 2]]); return out; },
+  get contourPreviewUV() { const V = C.viewFrame(state.view), out = []; for (const o of previewGroup.children) if (o.userData.contourTool && o.isMesh) { const a = o.geometry.getAttribute('position'); for (let j = 0; j < a.count; j++) out.push([V.u[0] * a.getX(j) + V.u[1] * a.getY(j) + V.u[2] * a.getZ(j), V.v[0] * a.getX(j) + V.v[1] * a.getY(j) + V.v[2] * a.getZ(j)]); } return out; },
   toScreenWorld(p) { const v = new THREE.Vector3(...p).project(camera), r = renderer.domElement.getBoundingClientRect(); return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },
   toScreen(p) {
     const v = new THREE.Vector3(...p).add(cur().mesh.position).project(camera);

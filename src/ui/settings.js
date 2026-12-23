@@ -7,6 +7,8 @@ const PAGE_KEY = 'schnittwerk.settingsPage';
 const PAGES = ['printer', 'material', 'import', 'look', 'about'];
 // Replaced by build.mjs with the version from package.json
 const APP_VERSION = typeof __SCHNITTWERK_VERSION__ === 'string' ? __SCHNITTWERK_VERSION__ : '';
+// Internal build number, set by build.mjs for the web test build only
+const BUILD_NUMBER = typeof __SCHNITTWERK_BUILD__ === 'string' ? __SCHNITTWERK_BUILD__ : '';
 
 let page = 'printer';
 
@@ -30,6 +32,7 @@ export function openSettings(name) {
 // Wire up event handlers and initial state; called once from app.js
 export function setupSettings() {
   try { const v = localStorage.getItem(PAGE_KEY); if (PAGES.includes(v)) page = v; } catch { /* storage unavailable */ }
+  if (BUILD_NUMBER) { $('buildVersion').textContent = 'v' + BUILD_NUMBER; $('buildVersion').hidden = false; }
   $('setVersion').textContent = APP_VERSION ? `${tl('Version')} ${APP_VERSION} · GPL-3.0` : 'GPL-3.0';
   const tabs = [...document.querySelectorAll('.set-nav [data-page]')];
   for (const b of tabs) b.onclick = () => showSettingsPage(b.dataset.page);

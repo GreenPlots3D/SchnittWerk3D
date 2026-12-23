@@ -306,7 +306,7 @@ function jointPinCheckRaw(jp, co) {
 export function jointShow() {
   // Focus on the two parts of a seam only when there is a seam; otherwise (e.g. a part without cut face, or
   // freshly added fit-test pieces) all parts stay visible
-  const on = state.mode === 'joint' && joint.a >= 0 && joint.b >= 0;
+  const on = state.mode === 'joint' && !!state.parts[joint.a] && !!state.parts[joint.b];
   state.parts.forEach((p, i) => {
     if (!p.mesh) return;
     const show = !on || i === joint.a || (i === joint.b && $('jointGhost').checked);
@@ -315,7 +315,7 @@ export function jointShow() {
     p.mesh.material.transparent = ghost; p.mesh.material.opacity = ghost ? 0.22 : 1; p.mesh.material.depthWrite = !ghost;
     p.mesh.renderOrder = ghost ? 5 : 0;
   });
-  if (on && state.parts[joint.b]) {
+  if (on) {
     // Counterpart in its place at the part (without explosion), also the working mesh for the wall check
     const B = state.parts[joint.b], A = state.parts[joint.a];
     for (const o of [B.mesh, B.pick]) if (o) { o.position.copy(A.mesh.position); o.quaternion.copy(A.mesh.quaternion); o.updateMatrixWorld(); }

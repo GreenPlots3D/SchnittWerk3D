@@ -36,6 +36,8 @@ export const VIEWS = {
   front: { u: [1, 0, 0], v: [0, 0, 1], w: [0, -1, 0], label: tl('Vorderansicht') },
   side:  { u: [0, 1, 0], v: [0, 0, 1], w: [1, 0, 0], label: tl('Seitenansicht') },
 };
+// A drawing view is either a key from VIEWS or a free frame {u, v, w} (orthonormal, u × v = w)
+export function viewFrame(view) { return typeof view === 'string' ? VIEWS[view] : view; }
 
 // ---- Import: triangle soup -> Manifold ----
 // positions: Float32Array (x,y,z per vertex, 3 vertices per triangle, not indexed)
@@ -686,38 +688,78 @@ export function findPlanePins(body, normal, offset, o, seed = null) {
 }
 
 // ---- Contour cut ----
-// view: key from VIEWS, pts: [[u,v],...] in view coordinates (mm)
+// view: key from VIEWS or a free frame (see viewFrame), pts: [[u,v],...] in view coordinates (mm)
 // closed: true = contour is a closed area (punch out), false = open line across the model
 // gap: total gap width (mm), each part is set back by gap/2
-export function cutContour(body, viewKey, pts, closed, gap, conn) {
-  const V = VIEWS[viewKey];
+// lim: optional depth range {lo, hi} along the view axis w (closed contours only, see contourSlab); without it the
+// tool reaches through the whole model
+export function cutContour(body, viewKey, pts, closed, gap, conn, lim = null) {
+  const V = viewFrame(viewKey);
   const b = { u: V.u, v: V.v, w: V.w };
   const toF = worldToFrame(b), toW = frameToWorld(b);
   const local = body.transform(toF);
   const bb = bbox(local);
   const poly = toolPolygon(pts, closed, bb);
   const cs0 = W.CrossSection.ofPolygons([poly], 'NonZero');
-  const H = bb.size[2] + 20;
-  const mk = (cs) => { const e = cs.extrude(H); const t = e.translate([0, 0, bb.min[2] - 10]); e.delete(); return t; };
+  const slab = closed && lim ? lim : null;
+  // Without a depth limit the tool reaches 10 mm past the model on both sides; with one it spans the slab, made
+  // shorter (inner tool) or longer (outer tool) by half the gap so the gap also opens at the slab's ends
+  const mk = (cs, grow) => {
+    const z0 = slab ? slab.lo - grow : bb.min[2] - 10, z1 = slab ? slab.hi + grow : bb.max[2] + 10;
+    const e = cs.extrude(Math.max(z1 - z0, 1e-3)); const t = e.translate([0, 0, z0]); e.delete(); return t;
+  };
   const csIn = gap > 0 ? cs0.offset(-gap / 2, 'Round', 2, 32) : cs0;
   const csOut = gap > 0 ? cs0.offset(gap / 2, 'Round', 2, 32) : cs0;
-  const toolIn = mk(csIn), toolOut = mk(csOut);
+  const toolIn = mk(csIn, -gap / 2), toolOut = mk(csOut, gap / 2);
   let A = local.intersect(toolIn);
   let B = local.subtract(toolOut);
   toolIn.delete(); toolOut.delete();
   if (A.isEmpty() || B.isEmpty()) {
+    const noneInSlab = slab && A.isEmpty();
     A.delete(); B.delete(); local.delete(); cs0.delete();
     if (gap > 0) { csIn.delete(); csOut.delete(); }
+    if (noneInSlab) throw new Error(tl('Im begrenzten Bereich liegt kein Material. Versatz verkleinern oder Tiefe vergrößern.'));
     throw new Error(tl('Die Kontur teilt das Modell nicht in zwei Teile. Die Linie muss komplett quer durch die Silhouette laufen (oder bei geschlossener Kontur einen Teil des Modells umschließen).'));
   }
   let pins = [];
-  if (conn && conn.count > 0) pins = findContourPins(local, poly, closed, bb, conn, gap);
+  // connectors are only searched inside the slab
+  const pinBox = slab ? { min: [bb.min[0], bb.min[1], slab.lo], max: [bb.max[0], bb.max[1], slab.hi], size: [bb.size[0], bb.size[1], slab.hi - slab.lo] } : bb;
+  if (conn && conn.count > 0) pins = findContourPins(local, poly, closed, pinBox, conn, gap);
   const res = applyConnectors(A, B, pins, conn || { mode: 'none' });
   const pa = res.A.transform(toW), pb = res.B.transform(toW);
   res.A.delete(); res.B.delete(); local.delete(); cs0.delete();
   if (gap > 0) { csIn.delete(); csOut.delete(); }
   const pinsW = pins.map((p) => ({ p: toWorldPt(b, p.p), axis: toWorldDir(b, p.axis) }));
   return { parts: [pa, pb], dowel: res.dowel, pins: pinsW, requested: conn ? conn.count : 0, clash: res.clashes };
+}
+// Frontmost point of the model inside a closed contour, along the view axis (the viewer looks along -w, so the
+// front is the largest w). pos: world vertex positions (x,y,z per vertex). Vertices are dense on the models this
+// is used for; null if no vertex lies inside the contour.
+export function contourFront(pos, viewKey, pts) {
+  const V = viewFrame(viewKey); if (!V || !pts || pts.length < 3) return null;
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (const p of pts) { u0 = Math.min(u0, p[0]); u1 = Math.max(u1, p[0]); v0 = Math.min(v0, p[1]); v1 = Math.max(v1, p[1]); }
+  const [ux, uy, uz] = V.u, [vx, vy, vz] = V.v, [wx, wy, wz] = V.w, n = pts.length;
+  let best = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    const u = x * ux + y * uy + z * uz; if (u < u0 || u > u1) continue;
+    const v = x * vx + y * vy + z * vz; if (v < v0 || v > v1) continue;
+    const w = x * wx + y * wy + z * wz; if (w <= best) continue;
+    let inside = false;
+    for (let a = 0, c = n - 1; a < n; c = a++) {
+      const pa = pts[a], pc = pts[c];
+      if ((pa[1] > v) !== (pc[1] > v) && u < ((pc[0] - pa[0]) * (v - pa[1])) / (pc[1] - pa[1]) + pa[0]) inside = !inside;
+    }
+    if (inside) best = w;
+  }
+  return best === -Infinity ? null : best;
+}
+// Depth range of a closed contour: from `offset` mm behind the frontmost point inside the contour, `depth` mm deep
+export function contourSlab(front, offset, depth) {
+  if (front == null || !(depth > 0)) return null;
+  const hi = front - Math.max(0, offset || 0);
+  return { lo: hi - depth, hi, front };
 }
 const toWorldPt = (b, p) => add(add(mul(b.u, p[0]), mul(b.v, p[1])), mul(b.w, p[2]));
 const toWorldDir = toWorldPt;
@@ -828,7 +870,7 @@ export function puzzleProfile(a, b, knobs, depth, seg = 24) {
 }
 
 export function projectOutline(body, viewKey) {
-  const V = VIEWS[viewKey];
+  const V = viewFrame(viewKey);
   const local = body.transform(worldToFrame({ u: V.u, v: V.v, w: V.w }));
   const cs = local.project();
   const polys = cs.toPolygons();
@@ -837,19 +879,21 @@ export function projectOutline(body, viewKey) {
   return { polys, bb };
 }
 
-// Preview of the cutting tool (clipped to the model region), in world coordinates
-export function contourToolPreview(body, viewKey, pts, closed) {
-  const V = VIEWS[viewKey];
+// Preview of the cutting tool (clipped to the model region), in world coordinates. lim: depth range as in cutContour
+export function contourToolPreview(body, viewKey, pts, closed, lim = null) {
+  const V = viewFrame(viewKey);
   const b = { u: V.u, v: V.v, w: V.w };
   const local = body.transform(worldToFrame(b));
   const bb = bbox(local); local.delete();
   const poly = toolPolygon(pts, closed, bb);
   const cs = W.CrossSection.ofPolygons([poly], 'NonZero');
-  const e = cs.extrude(bb.size[2] + 4); cs.delete();
-  const t = e.translate([0, 0, bb.min[2] - 2]); e.delete();
+  const slab = closed && lim ? lim : null;
+  const z0 = slab ? slab.lo : bb.min[2] - 2, z1 = slab ? slab.hi : bb.max[2] + 2;
+  const e = cs.extrude(Math.max(z1 - z0, 1e-3)); cs.delete();
+  const t = e.translate([0, 0, z0]); e.delete();
   const m = 6;
   const box = W.Manifold.cube([bb.size[0] + 2 * m, bb.size[1] + 2 * m, bb.size[2] + 8], false).translate([bb.min[0] - m, bb.min[1] - m, bb.min[2] - 4]);
-  const clip = t.intersect(box); t.delete(); box.delete();
+  const clip = slab ? t : t.intersect(box); if (!slab) t.delete(); box.delete();
   const r = clip.transform(frameToWorld(b)); clip.delete();
   return r;
 }

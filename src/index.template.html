@@ -45,6 +45,11 @@ input, textarea, [contenteditable] { user-select: text; -webkit-user-select: tex
 .brand b span { color: var(--cut); }
 .topbar .sep { width: 1px; height: 24px; background: var(--line); flex: none; }
 .topbar .spacer { flex: 1; min-width: 0; }
+/* Leave full screen and close: only in the desktop app while the window is in full screen (no title bar there) */
+.topbar .fsonly { display: none; }
+body.fullscreen .topbar .fsonly { display: inline-flex; }
+.buildchip { font: 12px var(--font-mono); color: var(--fg-soft); white-space: nowrap; padding: 0 4px; }
+.buildchip[hidden] { display: none; }
 .modelchip { font: 12px var(--font-mono); color: var(--fg-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
 /* ---- Controls ---- */
@@ -72,6 +77,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .row > .row-spacer { flex: 1 1 110px; }
 .slider { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: center; }
 .val { font: 12px var(--font-mono); color: var(--fg); min-width: 52px; text-align: right; }
+#wandTolVal { width: 80px; white-space: nowrap; } /* fixed width: a longer label must not shrink the slider under the pointer */
 .hint { font-size: 12.5px; color: var(--fg-soft); margin: 0; }
 .hint b { color: var(--fg); font-weight: 600; }
 .info { font: 12px var(--font-mono); color: var(--fg-soft); margin: 0; overflow-wrap: anywhere; }
@@ -193,6 +199,7 @@ body.contour-mode #drawPane { display: block; }
 #viewport canvas { display: block; width: 100%; height: 100%; }
 body.tool-wand #viewport canvas, body.tool-auto #viewport canvas { cursor: crosshair; }
 body.tool-brush #viewport canvas { cursor: cell; }
+#regionStep2.recut #cutFacesTitle, #regionStep2.recut #capList, #regionStep2.recut #capListHelp, #regionStep2.recut #connLater { display: none !important; }
 body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox, body.paint-mode #smoothRow { display: none !important; }
 .palette { display: flex; flex-direction: column; gap: 4px; }
 .pal { display: grid; grid-template-columns: 28px 1fr 30px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 7px; border: 1px solid transparent; }
@@ -211,8 +218,11 @@ body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox
 .hintcard .ico { color: var(--accent); flex: none; display: grid; }
 .hintcard .ico svg { width: 18px; height: 18px; }
 .viewtools { position: absolute; right: 12px; bottom: 12px; right: max(12px, env(safe-area-inset-right, 0px)); display: flex; gap: 10px; align-items: center; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 12px; z-index: 2; color: var(--fg-soft); }
-.viewtools input { width: 110px; }
+.viewtools input { width: 84px; }
 .viewtools select { font-size: 12px; padding: 3px 6px; width: auto; }
+/* The two buttons keep their place and width (greyed out instead of hidden), so the bar does not shift under the pointer while the slider is dragged */
+.viewtools button.mini { min-width: 96px; white-space: nowrap; }
+.viewtools button.mini:disabled { opacity: .4; cursor: default; }
 .matsel { display: inline-flex; flex-direction: row; margin: 0; align-items: center; gap: 6px; font-size: 12px; color: var(--muted, var(--fg)); white-space: nowrap; }
 .matsel select { width: auto; max-width: 150px; padding: 4px 6px; font-size: 12px; margin: 0; }
 #explodeVal { min-width: 44px; text-align: right; }
@@ -299,6 +309,13 @@ body.working aside button, body.working .rail button, body.working #exportAll, b
 body.is-busy, body.is-busy * { cursor: progress !important; }
 body.drop-hover main::after { content: var(--drop-text, 'Datei hier ablegen (STL, 3MF, STEP, OBJ)'); position: absolute; inset: 12px; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 12px; background: var(--accent-soft); font: 600 16px var(--font-ui); color: var(--fg); z-index: 5; pointer-events: none; }
 .drawtools { position: absolute; top: 8px; right: 10px; display: flex; gap: 6px; z-index: 2; align-items: center; font: 12px var(--font-mono); color: var(--fg-soft); }
+.drawlock { position: absolute; top: 36px; left: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 2; align-items: flex-start; }
+.drawlock #viewLock { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 8px; font: 500 12px var(--font-ui); border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); color: var(--fg-soft); }
+.drawlock #viewLock[hidden], .drawlock #contourRestore[hidden] { display: none; }
+.drawlock #viewLock svg { width: 15px; height: 15px; }
+.drawlock #viewLock[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, var(--panel-2)); border-color: var(--accent); color: var(--fg); }
+.drawzoom { position: absolute; top: 40px; right: 10px; display: flex; gap: 6px; z-index: 2; align-items: center; font: 12px var(--font-mono); color: var(--fg-soft); }
+.drawzoom #zoomVal { min-width: 4.5em; text-align: center; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; color: var(--fg); }
 
 /* Right panel: resize grip and collapsed state */
 .rbar { display: flex; justify-content: flex-end; margin: -8px -4px -10px 0; }
@@ -405,11 +422,15 @@ body.paint-mode #cutFine { display: none !important; }
     <symbol id="i-theme" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></symbol>
     <symbol id="i-cube" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></symbol>
     <symbol id="i-paint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5s-6 6.6-6 10.6a6 6 0 0 0 12 0c0-4-6-10.6-6-10.6z"/><path d="M9.2 14.5a2.9 2.9 0 0 0 2.6 2.7"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-hand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11.5v-7a1.5 1.5 0 0 1 3 0V12"/><path d="M14 11.5V6.5a1.5 1.5 0 0 1 3 0V14"/><path d="M8 12.5l-1.6-1.7a1.5 1.5 0 0 0-2.2 2l3.3 4.2A6 6 0 0 0 12.3 19H13a4 4 0 0 0 4-4v-2"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></symbol>
     <symbol id="i-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-6.5 10-6.5c2 0 3.7.6 5.1 1.5M22 12s-3.6 6.5-10 6.5c-2 0-3.7-.6-5.1-1.5"/><path d="M4 20 20 4"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></symbol>
+    <symbol id="i-unfull" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="i-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M9 8v5h6V8M7 18h10"/></symbol>
     <symbol id="i-spool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -435,6 +456,7 @@ body.paint-mode #cutFine { display: none !important; }
     <span class="sep"></span>
     <button id="undo" class="ghost icon" disabled title="Rückgängig (Strg+Z)" aria-label="Rückgängig"><svg><use href="#i-undo"/></svg></button>
     <button id="redo" class="ghost icon" disabled title="Wiederholen (Strg+Y)" aria-label="Wiederholen"><svg style="transform:scaleX(-1)"><use href="#i-undo"/></svg></button>
+    <span class="buildchip" id="buildVersion" hidden></span>
     <span class="spacer"></span>
     <span class="modelchip" id="modelInfo">–</span>
     <label class="matsel" title="Material: bestimmt die Toleranz aller Verbinder, Stummel und Einsätze. Werte unter „Materialliste und Toleranzen …“."><span>Material</span><select id="matTop" aria-label="Material"></select></label>
@@ -448,6 +470,9 @@ body.paint-mode #cutFine { display: none !important; }
         <button id="saveProj" type="button" role="menuitem" title="Alle Teile, Farben, Verbinder und Einstellungen in einer Datei. Mit „Öffnen“ später weiterarbeiten."><svg><use href="#i-save"/></svg>Projekt speichern<span class="mk"><kbd>Strg</kbd>+<kbd>S</kbd></span></button>
       </div>
     </div>
+    <span class="fsonly sep"></span>
+    <button id="leaveFull" class="ghost fsonly" type="button" title="Vollbild beenden (F11 oder Esc)"><svg><use href="#i-unfull"/></svg>Vollbild beenden</button>
+    <button id="quitApp" class="ghost icon fsonly" type="button" title="Schnittwerk 3D schließen (Alt+F4)" aria-label="Schnittwerk 3D schließen"><svg><use href="#i-close"/></svg></button>
   </header>
 
   <nav class="rail" aria-label="Werkzeuge">
@@ -491,6 +516,8 @@ body.paint-mode #cutFine { display: none !important; }
         <label title="Gilt für die nächsten Zauberstab-Klicks. Bereits Markiertes bleibt, wie es ist.">Reichweite <span class="slider"><input id="wandTol" type="range" min="-3" max="3" step="1" value="0"><span class="val" id="wandTolVal">Auto</span></span></label>
         <p class="hint help">„Auto“ nimmt die Grenze, die am besten in einer Kehle liegt. Nach links wird die Auswahl kleiner, nach rechts größer.</p>
         <p class="hint help"><kbd>Umschalt</kbd> + Klick fügt hinzu · <kbd>Alt</kbd> + Klick oder Rechtsklick zieht ab</p>
+        <button id="wpConvert" type="button" disabled title="Macht aus jeder Trennlinie der Auswahl einen Pfad mit wenigen Punkten und glatter Linie. Die Punkte lassen sich danach von Hand verschieben, einfügen und löschen.">In Pfad umwandeln</button>
+        <p class="hint help">Erst alles markieren, dann umwandeln: Die Linie wird geglättet, scharfe Ecken bleiben, und die Punkte lassen sich nachkorrigieren.</p>
         <details class="sub" data-keep="wandParts"><summary>Bauteile erkennen</summary>
         <label class="inline" title="Läuft ein Klick deutlich über ein im Hintergrund erkanntes Bauteil hinaus, wird nur das Bauteil genommen. Verhindert Überlaufen auf Nachbarplatten, kann aber bei kleiner Reichweite zu wenig wählen."><input id="wandGuard" type="checkbox"> Nicht über erkannte Bauteile hinaus</label>
         <div id="autoPartsBox" class="stack">
@@ -512,6 +539,11 @@ body.paint-mode #cutFine { display: none !important; }
           <button id="lassoFlip" type="button">Seite tauschen</button>
           <button id="lassoUndo" type="button">Letzter Punkt</button>
           <button id="lassoClear" type="button">Neu</button>
+        </div>
+        <div id="wpPathBox" class="stack" hidden>
+          <label title="Wie stark die Linie aus dem Zauberstab geglättet wird. Scharfe Ecken und von Hand gesetzte Punkte bleiben stehen.">Glättung <span class="slider"><input id="wpSmooth" type="range" min="0" max="100" step="5" value="50"><span class="val" id="wpSmoothVal">mittel</span></span></label>
+          <p class="hint help">Klick auf eine andere Linie bearbeitet diese. Die kleinen Punkte gehören zu den übrigen Pfaden.</p>
+          <button id="wpBack" type="button" title="Zurück zur Zauberstab-Auswahl vor dem Umwandeln, zum Beispiel um noch eine Stelle hinzuzufügen. Von Hand geänderte Punkte gehen dabei verloren.">Zurück zur Auswahl</button>
         </div>
         <label class="inline" id="lassoFreeRow" title="Aus: Die Linie springt zwischen den Punkten in die nächste Kehle. An: Sie verläuft auf kürzestem Weg über die Oberfläche, genau wie gezeichnet."><input id="lassoFree" type="checkbox"> Nicht in Kehlen einrasten (frei zeichnen)</label>
       </div>
@@ -539,7 +571,12 @@ body.paint-mode #cutFine { display: none !important; }
       </details>
 
       <div id="regionStep2" class="stack" hidden>
-        <div class="card-title">Schnittflächen</div>
+        <div id="recutBar" class="stack" hidden>
+          <div class="card-title">Schnitt bearbeiten</div>
+          <p class="hint">Der Schnitt ist noch offen. Ändere Schnittart, Stummel oder Einsatz, dann werden beide Teile neu geschnitten. Mit „Fertig“ oder dem nächsten Bearbeitungsschritt wird der Schnitt fest.</p>
+          <span class="info" id="recutParts"></span>
+        </div>
+        <div class="card-title" id="cutFacesTitle">Schnittflächen</div>
         <label id="cutKindLabel">Schnittart</label>
         <div class="seg" role="group" aria-labelledby="cutKindLabel" id="cutKindSeg">
           <button type="button" data-cutkind="line" aria-pressed="true" title="Die Schnittfläche schmiegt sich an die Trennlinie, bündig mit der Fläche darunter.">Folgt der Linie</button>
@@ -568,7 +605,19 @@ body.paint-mode #cutFine { display: none !important; }
             <label title="Kippt den Stummel zur Seite: + nach rechts, − nach links.">Neigung seitlich (°)<input id="cutTiltS" type="number" value="0" min="-60" max="60" step="5"></label>
           </div>
           <div class="row">
-            <label title="Wie die Linie: Querschnitt genau wie die Trennlinie. Geglättet: ohne Zacken und schmale Ausläufer. Rund: runder Stummel an der dicksten Stelle, gut bei schmalen oder gebogenen Ansätzen.">Form<select id="cutShape"><option value="line" selected>wie die Linie</option><option value="smooth">geglättet</option><option value="round">rund</option></select></label>
+            <label title="Verschiebt den Stummel zur Seite: + nach rechts, − nach links. Er bleibt im Material, das ihn tragen kann; weiter wird er begrenzt.">Versatz seitlich (mm)<input id="cutShiftS" type="number" value="0" min="-100" max="100" step="0.5"></label>
+            <label title="Verschiebt den Stummel nach oben (+) oder unten (−); zeigt der Stummel nach oben oder unten: nach vorne (+) oder hinten (−).">Versatz hoch/runter (mm)<input id="cutShiftV" type="number" value="0" min="-100" max="100" step="0.5"></label>
+          </div>
+          <div class="row">
+            <button id="cutCenter" type="button" title="Setzt den Stummel wieder an die Stelle, an der ihn am meisten Material trägt.">Mittig ausrichten</button>
+          </div>
+          <div class="row">
+            <label title="Wie die Linie: Querschnitt genau wie die Trennlinie. Geglättet: ohne Zacken und schmale Ausläufer. Rund: Kreis an der dicksten Stelle, mit Breite und Höhe auch als Oval. Rechteck: mit runden Ecken. Rund und Rechteck: Breite, Höhe und Drehung frei, auch per Griff in der Ansicht.">Form<select id="cutShape"><option value="line" selected>wie die Linie</option><option value="smooth">geglättet</option><option value="round">rund</option><option value="rect">Rechteck mit runden Ecken</option></select></label>
+          </div>
+          <div class="row" id="cutRectRow" hidden>
+            <label title="Breite des Stummels (Rechteck entlang der Hauptrichtung des Querschnitts). 0 = automatisch: so groß, wie es in den Querschnitt passt. Auch mit den Griffen in der Ansicht einstellbar.">Breite (mm)<input id="cutRectW" type="number" value="0" min="0" max="200" step="0.5"></label>
+            <label title="Höhe des Stummels quer dazu. 0 = automatisch. Breite gleich Höhe ergibt beim runden Stummel einen Kreis.">Höhe (mm)<input id="cutRectH" type="number" value="0" min="0" max="200" step="0.5"></label>
+            <label title="Dreht den Stummel um seine Achse. 0 = längs zum Querschnitt.">Drehung (°)<input id="cutRectRot" type="number" value="0" min="-180" max="180" step="5"></label>
           </div>
           </details>
         </div>
@@ -576,6 +625,7 @@ body.paint-mode #cutFine { display: none !important; }
         <p class="hint help" id="capListHelp">Bei mehreren Trennlinien lässt sich jede einzeln als Einsatz oder flach schneiden.</p>
         <p class="hint" id="connLater">Dübel, Zapfen, Magnete oder Schraube setzt du nach dem Schnitt mit <b>Verbinder</b> (<kbd>V</kbd>) auf der echten Schnittfläche.</p>
         <button id="regionCut" class="primary big">Schnitt ausführen</button>
+        <button id="recutDone" class="primary big" type="button" hidden>Fertig</button>
       </div>
       <div id="paintBox" class="stack" hidden>
         <div class="card-title">Einfärben für den Mehrfarbdruck</div>
@@ -711,17 +761,31 @@ body.paint-mode #cutFine { display: none !important; }
 
     <div id="contourCtl" class="stack" hidden>
       <label>Ansicht zum Zeichnen
-        <select id="view">
+        <select id="view" autocomplete="off">
+          <option value="free" selected>Frei (folgt der 3D-Ansicht)</option>
           <option value="top">Draufsicht (von oben)</option>
-          <option value="front" selected>Vorderansicht</option>
+          <option value="front">Vorderansicht</option>
           <option value="side">Seitenansicht</option>
         </select>
       </label>
-      <p class="hint help">In die Zeichenfläche klicken setzt Punkte, Punkte lassen sich ziehen, Rechtsklick löscht einen Punkt. Eine offene Linie wird an beiden Enden verlängert und schneidet quer durchs ganze Modell.</p>
+      <p class="hint help">„Frei“: Das Modell rechts so drehen, dass der Schnitt gerade durchgeht, die Zeichnung geht mit. Mit dem ersten Punkt bleibt die Blickrichtung fest (Schloss oben in der Zeichenfläche), rechts lässt sich dann weiter drehen, um Schnitt und Tiefe zu prüfen. Die Zeichnung zeigt das Modell ohne Perspektive, deshalb wirkt sie rechts etwas anders.</p>
+      <p class="hint help">In die Zeichenfläche klicken setzt Punkte, Punkte lassen sich ziehen, Rechtsklick oder Alt+Klick löscht einen Punkt. Das Mausrad zoomt, mit gedrückter mittlerer oder rechter Maustaste lässt sich die Zeichnung verschieben. Eine offene Linie wird an beiden Enden verlängert und schneidet quer durchs ganze Modell.</p>
       <label class="inline"><input id="closed" type="checkbox"> Geschlossene Kontur (Bereich ausschneiden)</label>
+      <div id="depthBox" class="stack">
+        <label class="inline" title="Der Schnitt reicht nur so tief ins Modell, wie hier eingestellt, statt durch das ganze Modell"><input id="depthOn" type="checkbox"> Schnitttiefe begrenzen</label>
+        <p class="hint" id="depthNote">Nur bei geschlossener Kontur.</p>
+        <div id="depthRow" class="stack" hidden>
+          <div class="row">
+            <label>Tiefe (mm)<input id="depthLen" type="number" value="10" min="0.5" step="0.1"></label>
+            <label>Versatz nach hinten (mm)<input id="depthOff" type="number" value="0" min="0" step="0.1"></label>
+          </div>
+          <p class="hint help">Gezählt wird ab der vordersten Stelle des Modells innerhalb der Kontur, in Blickrichtung der Zeichnung. Der Versatz schiebt den Schnitt nach hinten. In der 3D-Ansicht lassen sich Anfang und Ende auch mit den beiden Griffen ziehen, dazu die Ansicht etwas seitlich drehen.</p>
+        </div>
+      </div>
+      <label class="inline"><input id="contourShade" type="checkbox" checked> Modell mit Kanten zeigen</label>
       <div class="row">
         <label>Fuge gesamt (mm)<input id="gap" type="number" value="0.2" step="0.05" min="0"></label>
-        <label>Raster (mm)<select id="snap"><option value="0">aus</option><option value="1" selected>1</option><option value="5">5</option><option value="10">10</option></select></label>
+        <label title="Punkte rasten auf dem Raster ein, gedrückte Alt-Taste setzt es kurz aus">Raster (mm)<select id="snap" autocomplete="off"><option value="0" selected>aus</option><option value="0.1" data-i18n="no">0,1</option><option value="0.5" data-i18n="no">0,5</option><option value="1">1</option><option value="5">5</option><option value="10">10</option></select></label>
       </div>
       <details>
         <summary>Profil: Schwalbenschwanz, Puzzle, Feder und Nut</summary>
@@ -835,6 +899,8 @@ body.paint-mode #cutFine { display: none !important; }
       <span class="panelabel">Kontur</span>
       <div class="drawtools"><span id="ptCount">0 Punkte</span><button class="mini" id="popPt">Letzten entfernen</button><button class="mini" id="clearPts">Leeren</button></div>
       <canvas id="draw"></canvas>
+      <div class="drawlock"><button type="button" id="viewLock" aria-pressed="false" hidden><svg><use href="#i-unlock"/></svg><span>Folgt der 3D-Ansicht</span></button><button type="button" class="mini" id="contourRestore" hidden>Kontur zurückholen</button></div>
+      <div class="drawzoom"><button class="mini" id="zoomOut" title="Verkleinern (Mausrad)" aria-label="Verkleinern">−</button><span id="zoomVal" data-i18n="no">100 %</span><button class="mini" id="zoomIn" title="Vergrößern (Mausrad)" aria-label="Vergrößern">+</button><button class="mini" id="zoomFit" title="Ganzes Modell zeigen">Alles</button></div>
     </div>
     <div class="pane">
       <div class="hintcard" id="hintCard"><span class="ico"><svg><use href="#i-info"/></svg></span><span id="hintText">Klicke auf das Teil, das abgetrennt werden soll.</span></div>
@@ -927,7 +993,7 @@ body.paint-mode #cutFine { display: none !important; }
         <div class="set-foot"><span class="okdot"></span>Änderungen gelten sofort.<span class="spacer"></span><span><kbd>Strg</kbd> + <kbd>,</kbd> öffnet dieses Fenster</span></div>
       </dialog>
       <div id="autosaveBar" hidden><span id="autosaveText"></span><button id="autosaveOpen" type="button">Öffnen</button><button id="autosaveDrop" type="button">Verwerfen</button></div>
-      <div class="viewtools" title="Teile auseinanderziehen. Strg + Ziehen verschiebt ein Teil von Hand. Zurück an den Platz: Strg + Doppelklick auf das Teil, der Pfeil in der Teileliste oder „Alle zurück“."><span>Explosion</span><select id="explodeMode" aria-label="Richtung der Explosion"><option value="cut" selected>Weg von der Schnittfläche</option><option value="center">Von der Mitte weg</option><option value="up">Nach oben</option><option value="plate">Auf der Druckplatte</option><option value="flat">Waagerecht</option></select><input id="explode" type="range" min="0" max="100" step="1" value="0" aria-label="Abstand in mm"><span id="explodeVal" class="mono">0 mm</span><button id="placesReset" class="mini" hidden title="Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)"><svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg> Alle zurück</button></div>
+      <div class="viewtools" title="Teile auseinanderziehen. Am runden Griff ziehst du ein einzelnes Teil heraus. Strg + Ziehen verschiebt ein Teil von Hand. Zurück an den Platz: Strg + Doppelklick auf das Teil, der Pfeil in der Teileliste oder „Alle zurück“."><span>Explosion</span><select id="explodeMode" aria-label="Richtung der Explosion"><option value="axis" selected>Automatisch (Steckrichtung)</option><option value="center">Von der Mitte weg</option><option value="plate">Auf der Druckplatte</option></select><input id="explode" type="range" min="0" max="100" step="1" value="0" aria-label="Abstand in mm"><span id="explodeVal" class="mono">0 mm</span><button id="explodeToggle" class="mini" disabled aria-pressed="false" title="Alle Teile an ihren Platz setzen und wieder auseinanderziehen, zum schnellen Vergleichen">Zusammen</button><button id="placesReset" class="mini" disabled title="Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)"><svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg> Alle zurück</button></div>
     </div>
   </main>
 

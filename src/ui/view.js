@@ -11,6 +11,8 @@ import { geomFromArrays, geomFromManifold, hiArrays, meshArrays } from './mesh.j
 import { addPaintOverlay } from './paint.js';
 import { handMark } from './hand-tool.js';
 import { xfAdjust, xfm } from './transform.js';
+import { pullArrowsSync } from './pull-arrow.js';
+import { pickRoot } from '../explode-tree.js';
 import { cur, partYaw, yawBox } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { getWorker } from './workers.js';
@@ -48,58 +50,77 @@ export function rebuildMeshes() {
 // Exploded view: distance in mm, selectable direction.
 // cut - each part moves away from its neighbour perpendicular to its cut face (the largest part stays put, parts
 // further out move further, so chains like head-neck-torso stay separated)
+// axis - like cut, but every cut face pulls along the nearest main axis (a hat goes up, an eye or a beak goes
+// forward, a tail goes back), so pieces leave in a direction that is easy to read
 // center - away from the model centre
 // up - stacked, upward only
 // flat - horizontally away from the centre only
 // In addition each part can be moved by hand (Ctrl + drag, Ctrl + double-click resets).
 export let explodeCache = { key: '', dirs: null };
+// Nearest main axis (signed) when the direction clearly points along one; oblique directions stay as they are
+// Direction a part comes off a cut face. With a stub or insert exactly along its axis (also when it is tilted),
+// otherwise like a mould; in axis mode a free face snaps to the nearest main axis.
+function pullOf(cap, mode, partner) {
+  const d0 = J.capPullDir(cap), plug = J.capPlugDir(cap, d0);
+  if (plug) return plug;
+  // the other side of the same seam sees the same stub from its socket
+  const p = partner && J.capPlugDir(partner); if (p) return p.map((x) => -x);
+  return mode === 'axis' ? snapToAxis(d0) : d0;
+}
+// The cap of the same seam seen from the other part (nearest by centre)
+function partnerCap(i, s) {
+  let best = null, bd = Infinity;
+  for (const t of seamsOf(s.b)) { if (t.b !== i) continue; const d = Math.hypot(t.cap.center[0] - s.cap.center[0], t.cap.center[1] - s.cap.center[1], t.cap.center[2] - s.cap.center[2]); if (d < bd) { bd = d; best = t.cap; } }
+  return best;
+}
+function snapToAxis(d) {
+  let k = 0; for (let j = 1; j < 3; j++) if (Math.abs(d[j]) > Math.abs(d[k])) k = j;
+  if (Math.abs(d[k]) < 0.55) return d;
+  const r = [0, 0, 0]; r[k] = Math.sign(d[k]); return r;
+}
+// "Together" view: everything at its assembled place for a quick comparison; any change of the explosion ends it
+export let explodeTogether = false;
+export function setExplodeTogether(v) {
+  explodeTogether = !!v;
+  const b = $('explodeToggle'); if (b) { b.textContent = tl(explodeTogether ? 'Auseinander' : 'Zusammen'); b.setAttribute('aria-pressed', explodeTogether ? 'true' : 'false'); }
+}
 function explodeDirs(mode) {
   const key = mode + '|' + state.parts.map((p) => p.m.numTri() + ':' + (p.center || []).join(',')).join(';');
   if (explodeCache.key === key) return explodeCache.dirs;
   const n = state.parts.length, c = state.modelCenter;
   const dirs = state.parts.map(() => [0, 0, 0]);
-  if (mode === 'cut' && n > 1 && seamsMissing().length && getWorker()) {
+  const cutLike = mode === 'axis';
+  if (cutLike && n > 1 && seamsMissing().length && getWorker()) {
     // Seams still missing: search in the worker, show collapsed meanwhile, then redistribute
     const pr = ensureSeams(); if (pr) pr.then(() => { explodeCache.key = null; applyExplode(); updatePlanePreview(); });
     return dirs;
   }
-  if (mode === 'cut' && n > 1) {
-    // Each cut face should open by exactly one unit: (d_j - d_i)*n = 1 for every seam i->j. Least squares (CG on
-    // the normal equations); the largest part stays put.
-    const E = [];
-    state.parts.forEach((A, i) => { for (const s of seamsOf(i)) if (s.b > i) E.push({ i, j: s.b, n: J.capPullDir(s.cap) }); });
+  if (cutLike && n > 1) {
+    // The parts form a tree: starting from the part that stays put, the largest cut face to a part not yet placed
+    // decides which part comes next, and that part leaves its parent by exactly one unit along the direction of that
+    // face. What is attached to a part (eyes on a head, a pupil on an eye) therefore moves with it and keeps its own
+    // direction relative to it; seams that close a loop do not take part.
     const vol = state.parts.map((p) => p.m.volume());
-    const root = vol.indexOf(Math.max(...vol));
-    const lam = 1e-3, N3 = 3 * n;
-    const mul = (x) => { const y = new Float64Array(N3); for (let k = 0; k < N3; k++) y[k] = lam * x[k];
-      for (const e of E) { let t = 0; for (let k = 0; k < 3; k++) t += (x[3 * e.j + k] - x[3 * e.i + k]) * e.n[k]; for (let k = 0; k < 3; k++) { y[3 * e.j + k] += t * e.n[k]; y[3 * e.i + k] -= t * e.n[k]; } }
-      return y; };
-    const rhs = new Float64Array(N3); for (const e of E) for (let k = 0; k < 3; k++) { rhs[3 * e.j + k] += e.n[k]; rhs[3 * e.i + k] -= e.n[k]; }
-    const x = new Float64Array(N3), r = rhs.slice(), q = r.slice(); let rr = r.reduce((s2, v) => s2 + v * v, 0);
-    for (let it = 0; it < 4 * N3 && rr > 1e-12; it++) { const Aq = mul(q); let qa = 0; for (let k = 0; k < N3; k++) qa += q[k] * Aq[k]; const al = rr / qa;
-      for (let k = 0; k < N3; k++) { x[k] += al * q[k]; r[k] -= al * Aq[k]; } const rn = r.reduce((s2, v) => s2 + v * v, 0); for (let k = 0; k < N3; k++) q[k] = r[k] + (rn / rr) * q[k]; rr = rn; }
-    const touched = new Array(n).fill(false); for (const e of E) touched[e.i] = touched[e.j] = true;
-    for (let i = 0; i < n; i++) dirs[i] = touched[i] ? [0, 1, 2].map((k) => x[3 * i + k] - x[3 * root + k]) : [0, 0, 0];
+    // The part that stays put: the lowest of the large ones (a base or the feet), so that a new cut never makes the
+    // whole figure shift because another part became the largest
+    const root = pickRoot(state.parts.map((p, i) => { const b = C.bbox(p.m); return { min: b.min, max: b.max, vol: vol[i] }; }));
+    const placed = new Array(n).fill(false); placed[root] = true; dirs[root] = [0, 0, 0];
+    const edges = [];
+    state.parts.forEach((A, i) => { for (const s of seamsOf(i)) edges.push({ i, j: s.b, area: s.cap.area, n: () => pullOf(s.cap, mode, partnerCap(i, s)) }); });
+    edges.sort((a, b) => b.area - a.area);
+    for (let left = n - 1; left > 0; left--) {
+      const e = edges.find((q) => placed[q.i] && !placed[q.j]); if (!e) break;
+      const d = e.n(); dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true;
+    }
+    const touched = placed;
+    for (let i = 0; i < n; i++) if (!touched[i]) dirs[i] = [0, 0, 0];
     // Parts without a cut face to the others: away from the centre
     state.parts.forEach((p, i) => { if (!touched[i] && p.center) { const v = p.center.map((t, k) => t - c[k]); const l = Math.hypot(...v) || 1; dirs[i] = v.map((t) => t / l); } });
-  } else if (mode === 'up') {
-    // Layers by bottom edge; parts at the same height stay side by side
-    const zs = state.parts.map((p, i) => [C.bbox(p.m).min[2], i]).sort((a, b) => a[0] - b[0]);
-    // Layers from the cut solution (z level), so parts of one layer sit at the same height
-    const cd = n > 1 ? explodeDirs('cut') : null;
-    const zk = (i) => Math.round(cd[i][2] * 2) / 2;
-    const levels = cd && cd.some((d) => Math.abs(d[2]) > 0.25) ? [...new Set(state.parts.map((p, i) => zk(i)))].sort((a, b) => a - b) : null;
-    let r = -1, last = -Infinity;
-    for (const [z, i] of zs) {
-      if (levels) r = levels.indexOf(zk(i)); else if (z - last > 1) { r++; last = z; }
-      dirs[i] = [cd ? cd[i][0] * 0.4 : 0, cd ? cd[i][1] * 0.4 : 0, r];
-    }
   } else {
-    const flat = mode === 'flat';
-    const vs = state.parts.map((p) => { const v = (p.center || c).map((x, k) => x - c[k]); if (flat) v[2] = 0; return v; });
+    const vs = state.parts.map((p) => (p.center || c).map((x, k) => x - c[k]));
     const R = Math.max(1e-9, ...vs.map((v) => Math.hypot(...v)));
     vs.forEach((v, i) => { dirs[i] = v.map((x) => (x / R) * 2); });
-    if (!flat && n > 1) {
+    if (n > 1) {
       // A piece cut out of a surface (an insert in an ear, a patch on a shield) lies on the line from the model
       // centre through the part it came from, so moving straight away from the centre slides it along its own cut
       // face and it stays hidden in its pocket. Each part therefore also has to come off its largest cut face
@@ -111,7 +132,7 @@ function explodeDirs(mode) {
         const order = state.parts.map((_, i) => i).sort((a, b) => vol[b] - vol[a]);
         for (const i of order) {
           const s = seamsOf(i).find((x) => vol[x.b] > vol[i]); if (!s) continue;
-          const nn = J.capPullDir(s.cap).map((x) => -x); // the cap belongs to i and points towards the bigger part
+          const nn = pullOf(s.cap, mode).map((x) => -x); // the cap belongs to i and points towards the bigger part
           const rel = dirs[i].map((x, k) => x - dirs[s.b][k]), L = Math.hypot(...rel) || 2 * Math.hypot(...vs[i]) / R || 0.5;
           const along = rel[0] * nn[0] + rel[1] * nn[1] + rel[2] * nn[2];
           if (along >= PULL * L) continue;
@@ -222,6 +243,8 @@ function drawPlates(lay) {
   }
 }
 export function applyExplode() {
+  if (glide.id) { cancelAnimationFrame(glide.id); glide.id = 0; }
+  if (!['axis', 'center', 'plate'].includes($('explodeMode').value)) $('explodeMode').value = 'axis'; // directions of older versions
   const gap = Number($('explode').value), mode = $('explodeMode').value;
   // In plate view the slider sets the gap between parts; the explode distance is kept and restored afterwards.
   const ex = $('explode');
@@ -232,18 +255,31 @@ export function applyExplode() {
   ex.disabled = false;
   const lay = mode === 'plate' && state.parts.length ? currentPlateLayout() : null;
   drawPlates(lay);
-  const dirs = !lay && gap > 0 && state.parts.length > 1 ? explodeDirs(mode) : null;
+  const anyPull = state.parts.some((p) => p.pull);
+  // The directions are needed at distance 0 too, so that the selected part keeps its handle (cached per layout)
+  const dirs = !lay && !explodeTogether && state.parts.length > 1 ? explodeDirs(mode) : null;
+  const moved = state.parts.some((p) => p.userOff || (lay && p.plateOff));
+  // Everything already sits in place without "Together" (slider at 0, nothing pulled or moved): the button then pulls
+  // the parts apart, so that it works right after opening a file
+  const assembled = !explodeTogether && !(gap > 0 || anyPull || moved);
+  const tg = $('explodeToggle');
+  if (tg) { tg.disabled = !!lay || (assembled && state.parts.length < 2); tg.textContent = tl(explodeTogether || assembled ? 'Auseinander' : 'Zusammen'); }
   state.parts.forEach((p, i) => {
     if (!p.center || !p.mesh) return;
     p.mesh.visible = !p.hidden && !(chop.part === p && chop.sel >= 0);
     const yaw = lay && lay.yaws ? lay.yaws[i] || 0 : 0;
     for (const o of [p.mesh, p.pick]) if (o) o.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
     if (lay) { p.mesh.position.set(...platePos(lay, i)); if (p.pick) p.pick.position.copy(p.mesh.position); return; }
-    const d = dirs ? dirs[i] : [0, 0, 0], u = p.userOff || [0, 0, 0];
-    p.mesh.position.set(d[0] * gap + u[0], d[1] * gap + u[1], d[2] * gap + u[2]);
+    const d = dirs ? dirs[i] : [0, 0, 0], u = explodeTogether ? [0, 0, 0] : p.userOff || [0, 0, 0];
+    // Own pull (set after a cut, dragged at the arrow): extra distance along the part's own direction
+    // A negative pull pushes the part back towards its seat, but never past it
+    const dl = Math.hypot(...d), pl = p.pull && dl > 1e-9 ? Math.max(-gap, p.pull / dl) : 0;
+    p._pullDir = dl > 1e-9 ? d.map((x) => x / dl) : null; p._pullUnit = dl;
+    p.mesh.position.set(d[0] * (gap + pl) + u[0], d[1] * (gap + pl) + u[1], d[2] * (gap + pl) + u[2]);
     if (p.pick) p.pick.position.copy(p.mesh.position);
   });
   syncPlaceButtons();
+  pullArrowsSync();
   xfAdjust();
 }
 // "Back to place" buttons: visible only while parts are moved by hand in the current view
@@ -251,10 +287,11 @@ export function syncPlaceButtons() {
   const k = $('explodeMode').value === 'plate' ? 'plateOff' : 'userOff';
   const moved = state.parts.map((p) => !!p[k]);
   const n = moved.filter(Boolean).length;
-  const all = $('placesReset'); if (all) { all.hidden = n === 0; all.textContent = ''; all.insertAdjacentHTML('beforeend', '<svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg>'); all.append(' ' + (n === 1 ? tl('Teil zurück') : tl('Alle zurück'))); }
+  const all = $('placesReset'); if (all) { all.disabled = n === 0; all.textContent = ''; all.insertAdjacentHTML('beforeend', '<svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg>'); all.append(' ' + (n === 1 ? tl('Teil zurück') : tl('Alle zurück'))); }
   for (const b of document.querySelectorAll('#parts .resetpart')) b.hidden = !moved[Number(b.dataset.i)];
 }
-export function explodeMax() { return state.modelDiag ? Math.max(20, Math.round(state.modelDiag * 0.4)) : 100; }
+// Reach of the slider for all parts together; single parts go further at their arrow
+export function explodeMax() { return state.modelDiag ? Math.max(10, Math.round(state.modelDiag * 0.2)) : 50; }
 
 export function frameCamera() {
   const all = new THREE.Box3();
@@ -279,16 +316,16 @@ export function frameCamera() {
 
 // Contour tool: the 3D view looks from the same direction as the drawing, so the preview lines up with the
 // drawn line. Orbiting afterwards stays possible.
-export function contourCamera() {
-  const p = cur(); if (!p || !p.mesh) return;
-  const V = C.VIEWS[state.view], b = C.bbox(p.m), o = p.mesh.position;
+export function contourCamera(view = state.view) {
+  const p = cur(), V = C.viewFrame(view); if (!p || !p.mesh || !V) return;
+  const b = C.bbox(p.m), o = p.mesh.position;
   const cen = new THREE.Vector3((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2).add(o);
   // fit the bounding sphere into the narrower of the two view directions (the 3D pane is narrow while drawing)
   const ext = (ax) => Math.abs(ax[0]) * b.size[0] + Math.abs(ax[1]) * b.size[1] + Math.abs(ax[2]) * b.size[2];
   const t = Math.tan((camera.fov * Math.PI) / 360), asp = camera.aspect || 1;
   const d = Math.max(ext(V.v) / 2 / t, ext(V.u) / 2 / (t * asp)) * 1.3 + ext(V.w) / 2;
-  // straight from above is a degenerate orbit pole for a z-up camera: tilt a hair towards -v so that v points up
-  const dir = new THREE.Vector3(...V.w).addScaledVector(new THREE.Vector3(...V.v), state.view === 'top' ? -1e-3 : 0).normalize();
+  // straight from above or below is a degenerate orbit pole for a z-up camera: tilt a hair towards -v so that v points up
+  const dir = new THREE.Vector3(...V.w).addScaledVector(new THREE.Vector3(...V.v), Math.abs(V.w[2]) > 0.9999 ? -1e-3 * Math.sign(V.w[2]) : 0).normalize();
   camera.position.copy(cen).addScaledVector(dir, d);
   controls.target.copy(cen); controls.update();
 }
@@ -305,17 +342,45 @@ export function plateStatus() {
 export function setExplodeCache(v) { explodeCache = v; return v; }
 
 // Wire up event handlers and initial state; called once from app.js
+// Smooth move of the parts from the positions they had before a change to the ones applyExplode just set
+const glide = { id: 0 };
+function glideFrom(prev) {
+  if (window.__noExplodeAnim || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+  const to = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
+  if (!prev.some((q, i) => q && to[i] && q.distanceToSquared(to[i]) > 1e-6)) return;
+  const t0 = performance.now(), D = 280, set = (f) => { state.parts.forEach((p, i) => { if (!p.mesh || !prev[i] || !to[i]) return; p.mesh.position.lerpVectors(prev[i], to[i], f); if (p.pick) p.pick.position.copy(p.mesh.position); }); pullArrowsSync(); xfAdjust(); };
+  set(0);
+  const step = () => {
+    const x = Math.min(1, (performance.now() - t0) / D), f = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    set(f); glide.id = x < 1 ? requestAnimationFrame(step) : 0;
+  };
+  glide.id = requestAnimationFrame(step);
+}
 export function setupView() {
   world.add(plateGroup);
   $('explode').oninput = () => {
     if ($('explodeMode').value === 'plate') { plateGap = Number($('explode').value); try { localStorage.setItem('schnittwerk.plateGap', String(plateGap)); } catch { /* storage unavailable */ } }
-    applyExplode(); updatePlanePreview();
+    setExplodeTogether(false); applyExplode(); updatePlanePreview();
+  };
+  $('explodeToggle').onclick = () => {
+    const prev = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
+    const assembled = !explodeTogether && Number($('explode').value) <= 0 && !state.parts.some((p) => p.pull || p.userOff);
+    if (explodeTogether || assembled) {
+      // "Apart" always starts from a clean state: earlier pulls belong to directions that may have changed since, and
+      // a slider at zero would show nothing sensible
+      for (const q of state.parts) q.pull = 0;
+      if (Number($('explode').value) < 1 && $('explodeMode').value !== 'plate') $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
+    }
+    setExplodeTogether(assembled ? false : !explodeTogether); applyExplode(); updatePlanePreview(); glideFrom(prev);
   };
   $('explodeMode').onchange = () => {
+    setExplodeTogether(false);
+    // A pull is a distance along the direction of the previous mode, so it does not carry over
+    for (const q of state.parts) q.pull = 0;
     // Parts move a lot between plate view and the other views, so re-frame the camera
     if ($('explodeMode').value === 'plate') { applyExplode(); updatePlanePreview(); frameCamera(); plateStatus(); return; }
     applyExplode();
-    if (Number($('explode').value) < 1) $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
+    if (Number($('explode').value) < 1 && !state.parts.some((p) => p.pull > 0)) $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
     applyExplode(); updatePlanePreview(); frameCamera();
   };
 }
