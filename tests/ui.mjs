@@ -350,6 +350,16 @@ await step('Stummel: Schnitt um ein schon geschnittenes Teil lässt dessen Aufna
   expect((await nParts()) === 3, `zweiter Schnitt: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
   const o2 = await api(() => window.__schnittwerk.overlapMax());
   expect(o2.v < 0.05, `Teile ${o2.i + 1} und ${o2.j + 1} überschneiden sich um ${o2.v} mm³ an einem Stück (die Aufnahme des ersten Stummels ist zugefüllt)`);
+  // no paper-thin fins of the old pocket wall on any part (left over they cover hundreds of mm²; where a cut face meets
+  // the surface at a flat angle a few mm² count as thin anyway), and the new part slides out along its handle direction
+  const thin2 = []; for (let i = 0; i < 3; i++) thin2.push(+(await api((i) => window.__schnittwerk.thinArea(i), i)).toFixed(3));
+  expect(thin2.every((a) => a < 25), `hauchdünne Reste an den Teilen (mm²): ${thin2.join(', ')}`);
+  await page.waitForFunction(() => window.__schnittwerk.pullDirs.some((d) => d), null, { timeout: 30000, polling: 100 }).catch(() => {});
+  // the rest is the largest part, the new outer piece the second largest
+  const vols2 = (await api(() => window.__schnittwerk.partInfo2)).map((p) => p[1]), order2 = vols2.map((v, i) => i).sort((a, b) => vols2[b] - vols2[a]);
+  const rest2 = order2[0], sel2 = order2[1], dir2 = (await api(() => window.__schnittwerk.pullDirs))[sel2];
+  expect(dir2, 'keine Griffrichtung für das neue Teil');
+  expect(await api(([i, j, d]) => window.__schnittwerk.slideFree(i, j, d), [sel2, rest2, dir2]), `das neue Teil läuft entlang seiner Griffrichtung ${dir2} in den Rest`);
   // the same under "Edit cut": a longer stub cuts both pieces again
   expect(await page.isVisible('#recutDone'), 'Karte „Schnitt bearbeiten“ nicht offen');
   await page.fill('#cutDepth', '4'); await page.press('#cutDepth', 'Tab');
@@ -366,7 +376,7 @@ await step('Stummel: Schnitt um ein schon geschnittenes Teil lässt dessen Aufna
   expect((await nParts()) === 3, `andere Reihenfolge: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
   const o4 = await api(() => window.__schnittwerk.overlapMax());
   expect(o4.v < 0.05, `andere Reihenfolge: Teile ${o4.i + 1} und ${o4.j + 1} überschneiden sich um ${o4.v} mm³ an einem Stück`);
-  return `größte Überschneidung an einem Stück: nach Schnitt 1 ${o1.v} mm³, nach Schnitt 2 ${o2.v} mm³, nach „Schnitt bearbeiten“ ${o3.v} mm³, andere Reihenfolge ${o4.v} mm³ (${(await status()).slice(0, 60)})`;
+  return `dünne Reste ${thin2.join('/')} mm²; größte Überschneidung an einem Stück: nach Schnitt 1 ${o1.v} mm³, nach Schnitt 2 ${o2.v} mm³, nach „Schnitt bearbeiten“ ${o3.v} mm³, andere Reihenfolge ${o4.v} mm³ (${(await status()).slice(0, 60)})`;
 });
 
 await step('Zauberstab: nur Schnittart, Einsatz schneiden', async () => {

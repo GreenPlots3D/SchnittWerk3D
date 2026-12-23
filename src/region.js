@@ -2474,7 +2474,14 @@ export function regionFaceArrays(plan) {
   if (selFaces.length < 4 || restFaces.length < 4) throw new Error(tl('Die Auswahl ist zu klein für einen Schnitt (nur {n} Dreiecke, nötig sind mindestens 4). Bitte ein größeres Stück auswählen.', { n: Math.min(selFaces.length, restFaces.length) }));
   return { a: faceArrays(T, selFaces, capA, plan.extra), b: faceArrays(T, restFaces, capB, plan.extra) };
 }
-export function executeRegionCut(body, T0, plan, capOpts, conn) {
+// Whether the body may hold pockets of earlier cuts (see keepWithinBody); a model that was never cut has none
+const HOLLOW = { check: true };
+export function executeRegionCut(body, T0, plan, capOpts, conn, opts = {}) {
+  const was = HOLLOW.check;
+  HOLLOW.check = opts.cutBefore !== false;
+  try { return regionCutRun(body, T0, plan, capOpts, conn); } finally { HOLLOW.check = was; }
+}
+function regionCutRun(body, T0, plan, capOpts, conn) {
   // Inserts are built from the line itself: no flush cut there
   // ... and no stub where it is switched off for the line
   const noFlush = (c, o) => !!(c.flush && o && (o.type === 'insert' || (c.flush.sunk && !(o.stub ?? c.flush.auto ?? true))));
@@ -2601,40 +2608,41 @@ function regionCapsFlush(ctx, idxs) {
 // No part may hold material where the model was hollow before the cut. Cutting around a part that was cut out
 // earlier (an eye around its pupil) selects the walls of that part's pocket, and they reach below the cap that
 // closes the new line: the side closed with that cap then counts the pocket as solid, and the pocket is lost.
-// Such a side, and any side with material outside the body, is intersected with the body again: by winding number
-// that also undoes the inside-out pieces a cap gives where it crosses the side's own faces.
+// When a side holds material outside the body, the rest is first intersected with the body; the selected side is
+// then rebuilt from what the rest leaves of the body. Intersecting the selected side with the body directly would
+// keep paper-thin fins: the old pocket walls are part of its surface and lie exactly on the walls in the body.
 // Material outside the body can only appear at the caps, and the caps bound the selected side: everything is worked
 // out in a box around that side, so the large rest is never compared with the whole body. In a window the box also
 // stays clear of the window sides, which the parts and the body share.
 const HOLLOW_MIN = 1e-3; // mm³: smaller pieces outside the body are boolean noise along shared faces
 function keepWithinBody(ctx, win) {
+  if (!HOLLOW.check) return;
   const body = rawM(ctx.body), ab = rawM(ctx.A).boundingBox();
   let lo = ab.min.map((v) => v - 1), hi = ab.max.map((v) => v + 1);
   if (win) { lo = lo.map((v, k) => Math.max(v, win.min[k] + 0.05)); hi = hi.map((v, k) => Math.min(v, win.max[k] - 0.05)); }
   if (hi.some((v, k) => v <= lo[k])) return;
   const box = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo), bodyIn = body.intersect(box);
-  let keep = null;
-  for (const side of ['A', 'B']) {
-    const cur = ctx[side], m = rawM(cur), mIn = m.intersect(box), out = mIn.subtract(bodyIn);
+  const outside = (side) => {
+    const mIn = rawM(ctx[side]).intersect(box), out = mIn.subtract(bodyIn);
     mIn.delete();
     const bad = out.decompose().reduce((n, q) => { const v = Math.abs(q.volume()); q.delete(); return n || v > HOLLOW_MIN; }, false);
-    out.delete();
-    if (!bad) continue;
+    out.delete(); return bad;
+  };
+  const badA = outside('A'), badB = outside('B');
+  if (badA || badB) {
     // outside the box everything is kept as it is
-    if (!keep) {
-      const b = m.boundingBox(), bb = body.boundingBox(), lo2 = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k], lo[k]) - 1), hi2 = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k], hi[k]) + 1);
-      const big = W.Manifold.cube(hi2.map((v, k) => v - lo2[k]), false).translate(lo2), ring = big.subtract(box);
-      big.delete(); keep = bodyIn.add(ring); ring.delete();
-    }
-    const next = m.intersect(keep);
-    if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; }
-  }
-  // where both sides still claim the same material (next to the old pocket), the selected side keeps it
-  if (keep) {
-    const a = rawM(ctx.A).intersect(box), cur = ctx.B, next = rawM(cur).subtract(a);
-    a.delete();
-    if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx.B = next; }
-    keep.delete();
+    const b = rawM(ctx.B).boundingBox(), bb = body.boundingBox(), lo2 = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k], lo[k]) - 1), hi2 = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k], hi[k]) + 1);
+    const big = W.Manifold.cube(hi2.map((v, k) => v - lo2[k]), false).translate(lo2), ring = big.subtract(box);
+    big.delete();
+    const replace = (side, next) => { const cur = ctx[side]; if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; } };
+    if (badB) { const keep = bodyIn.add(ring); replace('B', rawM(ctx.B).intersect(keep)); keep.delete(); }
+    // the selected side: the body inside the box minus the rest, intersected with the side itself so that its stub
+    // keeps the play to its pocket
+    const bIn = rawM(ctx.B).intersect(box), free = bodyIn.subtract(bIn), keep = free.add(ring);
+    bIn.delete(); free.delete(); ring.delete();
+    replace('A', rawM(ctx.A).intersect(keep)); keep.delete();
+    // slivers both sides still claim along their shared faces stay with the selected side
+    const aIn = rawM(ctx.A).intersect(box); replace('B', rawM(ctx.B).subtract(aIn)); aIn.delete();
   }
   box.delete(); bodyIn.delete();
 }
