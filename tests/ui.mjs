@@ -935,7 +935,8 @@ await step('Kontur: Zeichnung folgt der 3D-Ansicht, erster Punkt hält sie fest'
   expect(ang(vw(st4), await camW()) < 0.5, 'nach dem Lösen nicht wieder in Richtung der 3D-Ansicht');
   await page.click('#contourRestore'); await settle(); await page.waitForTimeout(400);
   const st5 = await api(() => window.__schnittwerk.contourState);
-  expect(!st5.following && JSON.stringify(st5.pts) === JSON.stringify(st2.pts) && ang(vw(st5), vw(st2)) < 1e-6, 'Kontur nicht mit ihrer Blickrichtung zurück');
+  // the frame comes back as stored: compared exactly (an angle from acos of a unit dot product is not exactly 0)
+  expect(!st5.following && JSON.stringify(st5.pts) === JSON.stringify(st2.pts) && JSON.stringify(st5.view) === JSON.stringify(st2.view), `Kontur nicht mit ihrer Blickrichtung zurück (folgt: ${st5.following}, Punkte gleich: ${JSON.stringify(st5.pts) === JSON.stringify(st2.pts)}, Abweichung ${ang(vw(st5), vw(st2)).toExponential(1)}°)`);
   expect(ang(await camW(), vw(st2)) < 1, '3D-Ansicht nicht auf die Blickrichtung der Kontur gedreht');
   // raster: points snap, Alt skips it
   await page.selectOption('#snap', '5'); await page.waitForTimeout(300);
@@ -1350,8 +1351,11 @@ await step('Explosion: mit Stummel genau entlang der Steckrichtung, auch schräg
     await page.waitForTimeout(500); await waitStatus(/Ausgewählt|angepasst/); await idle();
     await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
     expect((await nParts()) === 2, `Teile nach dem Schnitt: ${await nParts()}`);
+    // The directions follow the cut faces, which the worker finds in the background after the cut: wait for them
+    // within the project's limit for background work instead of reading them at once
+    await page.waitForFunction(() => window.__schnittwerk.pullDirs.some((d) => d), null, { timeout: 30000, polling: 100 }).catch(() => {});
     const dirs = await api(() => window.__schnittwerk.pullDirs), i = dirs.findIndex((d) => d), d = dirs[i];
-    expect(d, 'keine Richtung für das neue Teil');
+    expect(d, 'keine Richtung für das neue Teil (auch nach 30 s nicht)');
     const free = await api(([i, j, d]) => window.__schnittwerk.slideFree(i, j, d), [i, 1 - i, d]);
     expect(free, `${JSON.stringify(cfg)}: das Teil läuft beim Herausziehen entlang ${d.join(', ')} in die Wand`);
     res.push(`${Object.entries(cfg)[0].join(' ')}° ok`);
