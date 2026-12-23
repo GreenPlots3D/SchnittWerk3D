@@ -4,6 +4,9 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Release workflow starts by itself when a merged pull request changes the version in `package.json`; other changes to `package.json` (such as dependency updates) do not start it. "Run workflow" still works by hand, publishing stays manual, and a version that already has a release, a draft or a tag still stops the run
+
 ## [0.1.0-beta.3] - 2026-12-23
 
 ### Added

@@ -1,9 +1,11 @@
 # Builds the Windows installer and creates a DRAFT release with the installer, its SHA-256 checksum and the notes
-# from .github/release-notes/<tag>.md. Started by hand ("Run workflow" in the Actions tab) for the version in
-# package.json; the tag is created when the draft is published. Publishing must not start another build, so the
+# from .github/release-notes/<tag>.md, for the version in package.json. Starts by itself when a push to main (a
+# merged pull request) changes the version in package.json; "Run workflow" in the Actions tab starts it by hand.
+# Publishing the draft stays a manual step; it creates the tag. Publishing must not start another build, so the
 # workflow has no tag trigger.
 # Four stages, each with only the rights it needs:
-# 0. preflight: stops at once if the version already has a release, a draft or a tag, or its notes are missing
+# 0. preflight: on a push, ends quietly if the version did not change; stops if the version already has a release,
+#    a draft or a tag, or its notes are missing
 # 1. checks: all checks from checks.yml (privacy, dependencies, regression, user interface); read-only
 # 2. build: installer and checksum, only after every check passed; read-only, no access to releases
 # 3. publish: checks again for an existing release, then creates the draft from the build output; runs no project code
@@ -11,6 +13,9 @@
 name: Release draft
 
 on:
+  push:
+    branches: [main]
+    paths: [package.json]
   workflow_dispatch:
 
 permissions: {}
@@ -28,6 +33,7 @@ jobs:
       contents: write
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      build: ${{ steps.changed.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +43,26 @@ jobs:
             .github/release-notes
             .github/release-guard.sh
           sparse-checkout-cone-mode: false
+      - name: Version changed by this push?
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          now=$(jq -r .version package.json)
+          if [ "$EVENT" != push ]; then echo "build=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          before=$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$BEFORE" -H 'Accept: application/vnd.github.raw' | jq -r .version)
+          if [ "$before" = "$now" ]; then
+            echo "Version stays $now (package.json changed for another reason): no release draft."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version changed from $before to $now: building a release draft."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Version from package.json, release notes must exist
         id: version
+        if: steps.changed.outputs.build == 'true'
         run: |
           v=$(jq -r .version package.json)
           if [ ! -f ".github/release-notes/v$v.md" ]; then
@@ -46,12 +70,15 @@ jobs:
           fi
           echo "tag=v$v" >> "$GITHUB_OUTPUT"
       - name: No release, draft or tag for this version yet
+        if: steps.changed.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: bash .github/release-guard.sh
+
   checks:
     needs: preflight
+    if: needs.preflight.outputs.build == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/checks.yml
