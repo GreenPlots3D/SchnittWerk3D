@@ -5,7 +5,7 @@
 # - dependencies: known vulnerabilities in every dependency, including the devDependencies that are bundled into
 #   the app (tools/audit-shipped.mjs), registry signatures, and on pull requests the dependencies a change adds
 # - regression: geometry core on a generated test model (tests/ci-model.mjs)
-# - ui: every tool once in the built web version (tests/ui.mjs)
+# - ui: every tool once in the built web version (tests/ui.mjs), in four parallel parts
 name: Checks
 
 on:
@@ -79,9 +79,16 @@ jobs:
       - name: Regression tests
         run: npm test -- --config "$RUNNER_TEMP/models/modelle.json"
 
-  ui:
+  # The user interface test runs in four parts at the same time (UI_SHARD, see tests/ui.mjs); the job "ui" below
+  # sums them up under the name the branch rules expect.
+  ui-part:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    name: ui (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,5 +106,18 @@ jobs:
         run: |
           npm i --no-save --ignore-scripts playwright@1.63.0
           npx playwright install --with-deps chromium
-      - name: User interface smoke test
+      - name: User interface smoke test (part ${{ matrix.shard }} of 4)
         run: npm run test:ui
+        env:
+          UI_SHARD: ${{ matrix.shard }}/4
+
+  ui:
+    needs: ui-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All parts of the user interface test passed
+        env:
+          RESULT: ${{ needs.ui-part.result }}
+        run: test "$RESULT" = success

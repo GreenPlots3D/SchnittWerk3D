@@ -64,10 +64,24 @@ npm run build:web
 npm run test:ui
 ```
 
+Selecting steps:
+
+```
+UI_CORE=1 npm run test:ui                 # quick run: about ten core steps, for every change
+UI_ONLY="Explosion" npm run test:ui       # only steps whose name contains the text (several separated by |)
+UI_SHARD=2/4 npm run test:ui              # part 2 of 4 of the full run
+```
+
+A few steps build on what the step before them left behind (marked `after` in `tests/ui.mjs`). With `UI_SHARD` they always run in the same part as their predecessor; with `UI_ONLY` select the predecessor as well.
+
+## Comparing two copies of the project
+
+`node tools/compare-source.mjs <copy A> <copy B> --names local,main --ignore .github` lists files that exist on one side only, files with different content and every difference in `package.json` and in the resolved versions of `package-lock.json`. Run it before handing over a version, so that a working copy and the repository cannot drift apart unnoticed.
+
 ## Continuous integration
 
 `.github/workflows/checks.yml` runs on every pull request and push to `main`, and as the first stage of every release:
 
 - regression tests on a generated model: `node tests/ci-model.mjs <folder>` writes the example figure as an STL file and a config, then `npm test -- --config <folder>/modelle.json`. Without a saved reference only the hard checks can fail;
-- the user interface smoke test on the web build with the desktop security policy (`SCHNITTWERK_CSP=1 npm run build:web`);
+- the user interface smoke test on the web build with the desktop security policy (`SCHNITTWERK_CSP=1 npm run build:web`), in four parts at the same time (`UI_SHARD=1/4` to `4/4`); the job `ui` passes when all four parts pass;
 - `node tools/audit-shipped.mjs`: dependency audit including the bundled devDependencies.

@@ -64,10 +64,22 @@ const click = async (xy, mods = []) => { for (const m of mods) await page.keyboa
 const waitStatus = (re, timeout = 120000) => page.waitForFunction((s) => new RegExp(s).test(document.getElementById('status').textContent), re.source, { timeout });
 
 // UI_ONLY=text runs only the steps whose name contains the text, several texts separated by | (after a failure: re-run just that step)
+// UI_CORE=1 runs only the core steps (quick run after every change, about 2-3 min).
+// UI_SHARD=i/n runs every n-th group of steps, i from 1 to n, so that n machines share the full run. A group is a step
+// that loads afresh plus the steps marked `after`, which build on what the step before them left behind.
 let sqBefore = null;
 const near = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.5 + 1e-6 * Math.abs(b[i]));
-async function step(name, fn) {
-  if (process.env.UI_ONLY && !process.env.UI_ONLY.split('|').some((s) => name.includes(s))) return;
+const SHARD = (process.env.UI_SHARD || '').match(/^(\d+)\/(\d+)$/);
+let group = -1, lastRan = false;
+async function step(name, opts, fn) {
+  if (typeof opts === 'function') { fn = opts; opts = {}; }
+  if (!opts.after) group++;
+  let run = true;
+  if (process.env.UI_ONLY && !process.env.UI_ONLY.split('|').some((s) => name.includes(s))) run = false;
+  if (process.env.UI_CORE && (!opts.core || (opts.after && !lastRan))) run = false;
+  if (SHARD && group % +SHARD[2] !== +SHARD[1] - 1) run = false;
+  lastRan = run;
+  if (!run) return;
   pageErrors = [];
   const t0 = Date.now();
   let res = 'ok', note = '';
@@ -99,7 +111,7 @@ const HEAD = 0.86, NECK = 0.72;
 let lineHeadTri = 0;
 const headTri = async () => { const p = await api(() => window.__schnittwerk.partInfo2); return p.reduce((a, b) => (b[1] < a[1] ? b : a))[2]; };
 
-await step('Start ohne Modell', async () => {
+await step('Start ohne Modell', { core: true }, async () => {
   await page.goto(HTML);
   await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
   await page.waitForTimeout(800);
@@ -108,9 +120,9 @@ await step('Start ohne Modell', async () => {
   expect(!(await page.isVisible('#hintCard')), 'Werkzeughinweis ohne Modell sichtbar');
   expect((await status()).includes('Bereit'), 'Statuszeile zeigt nicht „Bereit“');
 });
-await step('Laden der Beispielfigur', async () => { await fresh(); expect((await nParts()) === 1, 'kein Teil geladen'); expect(!(await page.isVisible('#emptyCard')), 'Startkarte bleibt nach dem Laden sichtbar'); });
+await step('Laden der Beispielfigur', { core: true }, async () => { await fresh(); expect((await nParts()) === 1, 'kein Teil geladen'); expect(!(await page.isVisible('#emptyCard')), 'Startkarte bleibt nach dem Laden sichtbar'); });
 
-await step('Zauberstab: Kopf wählen und schneiden', async () => {
+await step('Zauberstab: Kopf wählen und schneiden', { core: true }, async () => {
   await fresh(); await press('w');
   await click(await onModel(HEAD));
   const st = await api(() => window.__schnittwerk.selStats);
@@ -282,7 +294,7 @@ await step('Glasige Ansicht endet nach dem Schnitt, Zauberstab greift sofort', a
   return out.join(', ') + ': normal';
 });
 
-await step('Schnitt nachträglich bearbeiten', async () => {
+await step('Schnitt nachträglich bearbeiten', { core: true }, async () => {
   // after a cut the cut kind and stub stay editable: a change re-cuts both parts in place, "Done" fixes the cut
   await fresh(); await press('w');
   await click(await onModel(HEAD));
@@ -525,7 +537,7 @@ await step('Zauberstab-Pfad: 30 zufällige Änderungen, Vorschau bleibt genau', 
   return `${kinds.insert} eingefügt, ${kinds.drag} gezogen, ${kinds.delete} gelöscht, immer genau, geschnitten`;
 });
 
-for (const kind of ['line', 'plane', 'insert']) await step(`Pfad mit ${kind === 'plane' ? 'Gerade und Stummel' : kind === 'insert' ? 'Einsatz' : 'Linie'} schneiden`, async () => {
+for (const kind of ['line', 'plane', 'insert']) await step(`Pfad mit ${kind === 'plane' ? 'Gerade und Stummel' : kind === 'insert' ? 'Einsatz' : 'Linie'} schneiden`, { core: kind === 'plane' }, async () => {
   await fresh(); await press('d');
   const pts = [await onModel(0.9, 0.15), await onModel(0.9, 0.85), await onModel(0.8, 0.5)];
   for (const xy of pts) await click(xy);
@@ -560,7 +572,7 @@ await step('Engstelle: Hals anklicken, Vorschlag schneiden', async () => {
   return `${n} Vorschläge`;
 });
 
-await step('Ebene: gerader Schnitt', async () => {
+await step('Ebene: gerader Schnitt', { core: true }, async () => {
   await fresh(); await press('e');
   expect(await api(() => document.getElementById('connBox').hidden), 'Verbinder-Kasten bei der Ebene sichtbar');
   await page.click('#cutBtn'); await waitStatus(/Geschnitten/); await idle();
@@ -569,7 +581,7 @@ await step('Ebene: gerader Schnitt', async () => {
   expect(!(await page.$('#parts li.dowel')), 'Dübel beim Schnitt erzeugt');
 });
 
-await step('Druckplatte: alle Teile optimal hinlegen', async () => {
+await step('Druckplatte: alle Teile optimal hinlegen', { after: true, core: true }, async () => {
   await press('r'); await page.click('#layAll'); await page.waitForTimeout(800); await idle();
   const s = await page.textContent('#status');
   expect(/optimal hingelegt|besten Lage/.test(s), 'keine Meldung: ' + s.slice(0, 80));
@@ -580,7 +592,7 @@ await step('Druckplatte: alle Teile optimal hinlegen', async () => {
   return s.slice(0, 70);
 });
 
-await step('Verbinder: Naht finden und übernehmen', async () => {
+await step('Verbinder: Naht finden und übernehmen', { after: true, core: true }, async () => {
   // continues from the plane cut: select the smaller part, place connectors, apply
   await api(() => { const v = window.__schnittwerk.partVols; document.querySelectorAll('#parts li.part .pname')[v.indexOf(Math.min(...v))].click(); });
   await idle(); await press('v');
@@ -671,7 +683,7 @@ await step('Verbinder: Vierkant-Zapfen', async () => {
   return `${j.pins.length} Stück, ${pre.slice(0, 70)} | ${st.slice(0, 70)}`;
 });
 
-await step('Verbinder: eingebaute bearbeiten und entfernen', async () => {
+await step('Verbinder: eingebaute bearbeiten und entfernen', { after: true }, async () => {
   // continues from the previous step: the rectangular pins are built in and listed under "built-in connectors"
   expect(sqBefore, 'vorheriger Schritt fehlt');
   const built = await api(() => window.__schnittwerk.jointBuilt);
@@ -704,7 +716,7 @@ await step('Verbinder: eingebaute bearbeiten und entfernen', async () => {
   return `eingebaut ${vBuilt.map((v) => v.toFixed(1))}, herausgenommen ${vRem.map((v) => v.toFixed(2))}, vorher ${sqBefore.map((v) => v.toFixed(2))}`;
 });
 
-await step('Verbinder: eingebauten anklicken und mit Entf entfernen', async () => {
+await step('Verbinder: eingebauten anklicken und mit Entf entfernen', { after: true }, async () => {
   // continues from the previous step: after undo the rectangular pins are built in again
   const b0 = await api(() => window.__schnittwerk.jointBuilt);
   expect(b0.length === 1, 'vorheriger Schritt fehlt');
@@ -769,7 +781,7 @@ await step('Verbinder: Steckprüfung läuft mit', async () => {
   return note;
 });
 
-await step('Verbinder: automatisch reparieren', async () => {
+await step('Verbinder: automatisch reparieren', { after: true }, async () => {
   // continues from the previous step (neck cut, rectangular pins). The pins are tilted by hand and built in.
   // A real jam needs an undercut the sample figure does not have, so the first two slide-in checks report one
   // (free only along the face normal); the repair must take the pins out, tilt them onto that direction, build
@@ -804,7 +816,7 @@ await step('Verbinder: automatisch reparieren', async () => {
   return st.slice(0, 120);
 });
 
-await step('Verbinder: bleiben im Projekt änderbar', async () => {
+await step('Verbinder: bleiben im Projekt änderbar', { after: true }, async () => {
   // continues from the previous step: save the project (autosave path), open it again, remove the connectors
   const ja = (await api(() => window.__schnittwerk.joint)).a, v0 = await api(() => window.__schnittwerk.partVols);
   expect(await api(() => window.__schnittwerk.autosaveNow(true)), 'Zwischenspeichern fehlgeschlagen');
@@ -1086,7 +1098,7 @@ await step('Drehen: automatisch ausrichten, übernehmen', async () => {
   return `neue Höhe ${(b.max[2] - b.min[2]).toFixed(0)} mm`;
 });
 
-await step('Drehen: Fläche anklicken mit Markierung', async () => {
+await step('Drehen: Fläche anklicken mit Markierung', { after: true }, async () => {
   await press('r'); await page.click('#xfFace');
   // the part lies however the previous step put it down: probe a few points of its bounding box
   let xy = null;
@@ -1100,7 +1112,7 @@ await step('Drehen: Fläche anklicken mit Markierung', async () => {
   await page.click('#xfReset');
 });
 
-await step('Werkzeugwechsel räumt Dreh-Anfasser weg', async () => {
+await step('Werkzeugwechsel räumt Dreh-Anfasser weg', { after: true }, async () => {
   await press('r'); expect((await api(() => window.__schnittwerk.xf)).gizmo, 'Anfasser fehlt im Drehen-Werkzeug');
   await press('w'); expect(!(await api(() => window.__schnittwerk.xf)).gizmo, 'Anfasser bleibt sichtbar');
 });
@@ -1113,7 +1125,7 @@ await step('Passungs-Test: Teile sichtbar', async () => {
   return `${n} Teile`;
 });
 
-await step('Plattenansicht: keine Überlappung', async () => {
+await step('Plattenansicht: keine Überlappung', { after: true }, async () => {
   await page.selectOption('#explodeMode', 'plate'); await page.waitForTimeout(600); await idle();
   const R = await api(() => window.__schnittwerk.plateRects), L = await api(() => window.__schnittwerk.plateLay);
   let bad = 0;
@@ -1126,7 +1138,7 @@ await step('Plattenansicht: keine Überlappung', async () => {
   return `${L.plates} Platte(n)`;
 });
 
-await step('Teile-Werkzeug: wählen, verschieben, löschen', async () => {
+await step('Teile-Werkzeug: wählen, verschieben, löschen', { after: true }, async () => {
   await press('h');
   const n0 = await nParts();
   await page.keyboard.press('Control+a'); await page.waitForTimeout(300);
@@ -1138,7 +1150,7 @@ await step('Teile-Werkzeug: wählen, verschieben, löschen', async () => {
   expect((await nParts()) === n0, 'Strg+Z holt nicht zurück');
 });
 
-await step('Explosion: Teile zurück an ihren Platz, einzeln und alle', async () => {
+await step('Explosion: Teile zurück an ihren Platz, einzeln und alle', { after: true }, async () => {
   await press('w');
   await page.selectOption('#explodeMode', 'center'); await page.waitForTimeout(300);
   await api(() => { const e = document.getElementById('explode'); e.value = 10; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(1500);
@@ -1177,7 +1189,7 @@ await step('Explosion: Teile zurück an ihren Platz, einzeln und alle', async ()
   return `${n} Teile, Schnittflächen-Anteil min ${ec.min} (${ec.n})`;
 });
 
-await step('Explosion: nach dem Schnitt nur das neue Teil, Pfeil, Zusammen/Auseinander', async () => {
+await step('Explosion: nach dem Schnitt nur das neue Teil, Pfeil, Zusammen/Auseinander', { core: true }, async () => {
   await fresh(); await press('w');
   await click(await onModel(HEAD));
   await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
@@ -1435,7 +1447,7 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   return `Zwischenstand ${norm(mid).toFixed(1)} von ${norm(apart).toFixed(1)}`;
 });
 
-await step('Plattenansicht: zu große Teile, Verschieben mit Strg', async () => {
+await step('Plattenansicht: zu große Teile, Verschieben mit Strg', { after: true }, async () => {
   // Parts larger than the bed must not reach into the neighbouring plates, and parts moved by hand in the plate
   // view must stay on the plate (no height offset)
   await page.selectOption('#explodeMode', 'plate'); await page.waitForTimeout(400); await idle();
@@ -1594,7 +1606,7 @@ await step('Oberfläche: Strg+A markiert keinen Text, Felder schon', async () =>
   expect(v1 === '123', 'Strg+A im Zahlenfeld markiert nicht den ganzen Wert');
 });
 
-await step('3MF: mehrere Teile alle auf z = 0', async () => {
+await step('3MF: mehrere Teile alle auf z = 0', { core: true }, async () => {
   // a ball loaded with a reduced working mesh and cut once: the lower half rests on its round underside, whose
   // lowest point differs between working mesh and original. Slicers merge parts whose lowest points differ into
   // one object, which then cannot be spread onto plates
@@ -1614,7 +1626,7 @@ await step('3MF: mehrere Teile alle auf z = 0', async () => {
   return `${lows.length} Objekte auf z = 0`;
 });
 
-await step('3MF speichern', async () => {
+await step('3MF speichern', { after: true }, async () => {
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 120000 }), page.click('[data-menu=saveMenu]').then(() => page.click('#export3mf'))]);
   // every part must rest exactly on z = 0, otherwise slicers merge all parts into one multi-part object
   const fs = await import('node:fs'); const { unzipSync } = await import('three/examples/jsm/libs/fflate.module.js');
@@ -1658,7 +1670,7 @@ await step('Sprache: auf Englisch umstellen, Arbeit bleibt offen', async () => {
   return 'Schnitt nach dem Neustart wieder offen';
 });
 
-await step('Englische Oberfläche: Werkzeuge, Einstellungen, ohne deutsche Reste', async () => {
+await step('Englische Oberfläche: Werkzeuge, Einstellungen, ohne deutsche Reste', { after: true }, async () => {
   // continues in English from the previous step
   expect(await page.evaluate(() => localStorage.getItem('schnittwerk.lang')) === 'en', 'Sprache nicht gespeichert');
   const seen = new Set();
@@ -1687,5 +1699,6 @@ await step('Englische Oberfläche: Werkzeuge, Einstellungen, ohne deutsche Reste
 
 await browser.close();
 const bad = results.filter((r) => r[1] !== 'ok').length;
-console.log(`\nFertig: ${results.length} Schritte, ${bad} Fehler.`);
+console.log(`\nFertig: ${results.length} Schritte${SHARD ? ` (Teil ${SHARD[1]}/${SHARD[2]})` : ''}, ${bad} Fehler.`);
+if (!results.length) { console.log('Kein Schritt ausgewählt.'); process.exit(1); }
 process.exit(bad ? 1 : 0);
