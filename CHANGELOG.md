@@ -14,6 +14,7 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Contour tool: the drawing view "Free (follows the 3D view)" is the new default. The drawing shows the model from the direction of the 3D view and turns along with it; the first point fixes the direction (lock button), so the 3D view can be turned to check the cut. A contour drawn in another direction is put aside instead of lost, "Bring contour back" restores it
 - Contour tool: "Limit cut depth" for a closed contour cuts only a set depth instead of through the whole model, e.g. to separate a sleeve that is fused to a jacket; two handles in the 3D view set start and end. The drawing area zooms with the mouse wheel, pans with the middle or right mouse button, shows the model shaded with its edges and offers raster steps of 0.1 and 0.5 mm
 - Exploded view: pull a single part out at a round handle; after a cut only the new part moves out; "Together" and "Apart" glide all parts back in place and out again. A part with a stub or insert moves out exactly along the stub axis; small parts such as eyes and nose move together with the part they sit in. The handle pulls a part along its own direction relative to the part it sits in, and the parts attached to it move along; a direction snaps to a main axis only when it is within about 30° of it
+- Exploded view: the new button "Names" shows the part names in two columns beside the model, with a line to each part. A click on a name selects the part and shows it in the parts list
 - Desktop app in full screen: "Exit full screen" and a close button in the header; F11 switches full screen on and off, Esc leaves it
 
 ### Changed
@@ -21,6 +22,7 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Path tool: the selected area ends exactly at the drawn line, also with several lines and after moving, adding or deleting points
 - Straight cut with a stub along a steep line (for example around a beak): the stub no longer breaks through the surface beside the line, follows the cut face with its set length and is cut where the preview shows it. Cutting such a line on a large model takes about 11 s instead of 25 s
 - Changing only the stub settings recalculates just the stub (about one second) instead of the whole selection
+- Parts: nothing counts as selected until you pick a part; Esc deselects (after ending the running tool), and Delete does nothing without a selection. The pull handle and the highlights only show for a chosen part
 - Points tool and neck finder: markers are small dots of fixed screen size
 - Exploded view: the pull of a single part is no longer saved in the project file (older files open without it), so parts no longer fly far apart after opening a project. Changing the direction and "Apart" after "Together" start from a clean state; "Apart" with the slider at 0 moves the parts a useful distance apart
 - Exploded view: the direction menu has three entries, "Automatic (insertion direction)", "Away from the center" and "On the build plate". Projects saved with one of the removed directions open with "Automatic"
