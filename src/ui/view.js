@@ -75,7 +75,7 @@ function partnerCap(i, s) {
 }
 function snapToAxis(d) {
   let k = 0; for (let j = 1; j < 3; j++) if (Math.abs(d[j]) > Math.abs(d[k])) k = j;
-  if (Math.abs(d[k]) < 0.55) return d;
+  if (Math.abs(d[k]) < 0.85) return d;
   const r = [0, 0, 0]; r[k] = Math.sign(d[k]); return r;
 }
 // "Together" view: everything at its assembled place for a quick comparison; any change of the explosion ends it
@@ -105,12 +105,14 @@ function explodeDirs(mode) {
     // whole figure shift because another part became the largest
     const root = pickRoot(state.parts.map((p, i) => { const b = C.bbox(p.m); return { min: b.min, max: b.max, vol: vol[i] }; }));
     const placed = new Array(n).fill(false); placed[root] = true; dirs[root] = [0, 0, 0];
+    // Each part's own step relative to its parent: the pull handle and the parts attached to it use this
+    const own = [], parent = new Array(n).fill(-1); dirs.own = own; dirs.parent = parent;
     const edges = [];
     state.parts.forEach((A, i) => { for (const s of seamsOf(i)) edges.push({ i, j: s.b, area: s.cap.area, n: () => pullOf(s.cap, mode, partnerCap(i, s)) }); });
     edges.sort((a, b) => b.area - a.area);
     for (let left = n - 1; left > 0; left--) {
       const e = edges.find((q) => placed[q.i] && !placed[q.j]); if (!e) break;
-      const d = e.n(); dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true;
+      const d = e.n(); dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true; own[e.j] = d; parent[e.j] = e.i;
     }
     const touched = placed;
     for (let i = 0; i < n; i++) if (!touched[i]) dirs[i] = [0, 0, 0];
@@ -264,6 +266,16 @@ export function applyExplode() {
   const assembled = !explodeTogether && !(gap > 0 || anyPull || moved);
   const tg = $('explodeToggle');
   if (tg) { tg.disabled = !!lay || (assembled && state.parts.length < 2); tg.textContent = tl(explodeTogether || assembled ? 'Auseinander' : 'Zusammen'); }
+  const ownOf = (i) => (dirs ? (dirs.own && dirs.own[i]) || dirs[i] : null);
+  const sums = [];
+  const pullSum = (i) => {
+    if (sums[i]) return sums[i];
+    const q = state.parts[i], par = dirs && dirs.parent ? dirs.parent[i] : -1, ov = ownOf(i), ol = ov ? Math.hypot(...ov) : 0;
+    const out = par >= 0 ? pullSum(par).slice() : [0, 0, 0];
+    // A negative pull pushes the part back towards its seat, but never past it
+    if (q.pull && ol > 1e-9) { const pl = Math.max(-gap * ol, q.pull); for (let k = 0; k < 3; k++) out[k] += ov[k] / ol * pl; }
+    return (sums[i] = out);
+  };
   state.parts.forEach((p, i) => {
     if (!p.center || !p.mesh) return;
     p.mesh.visible = !p.hidden && !(chop.part === p && chop.sel >= 0);
@@ -271,11 +283,12 @@ export function applyExplode() {
     for (const o of [p.mesh, p.pick]) if (o) o.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
     if (lay) { p.mesh.position.set(...platePos(lay, i)); if (p.pick) p.pick.position.copy(p.mesh.position); return; }
     const d = dirs ? dirs[i] : [0, 0, 0], u = explodeTogether ? [0, 0, 0] : p.userOff || [0, 0, 0];
-    // Own pull (set after a cut, dragged at the arrow): extra distance along the part's own direction
-    // A negative pull pushes the part back towards its seat, but never past it
-    const dl = Math.hypot(...d), pl = p.pull && dl > 1e-9 ? Math.max(-gap, p.pull / dl) : 0;
-    p._pullDir = dl > 1e-9 ? d.map((x) => x / dl) : null; p._pullUnit = dl;
-    p.mesh.position.set(d[0] * (gap + pl) + u[0], d[1] * (gap + pl) + u[1], d[2] * (gap + pl) + u[2]);
+    // The pull follows the part's own step relative to its parent (the direction it is put in), not the sum of its
+    // parents' steps, and the parts attached to it move along
+    const ov = ownOf(i), ol = ov ? Math.hypot(...ov) : 0;
+    p._pullDir = ol > 1e-9 ? ov.map((x) => x / ol) : null; p._pullUnit = ol;
+    const a = pullSum(i);
+    p.mesh.position.set(d[0] * gap + u[0] + a[0], d[1] * gap + u[1] + a[1], d[2] * gap + u[2] + a[2]);
     if (p.pick) p.pick.position.copy(p.mesh.position);
   });
   syncPlaceButtons();

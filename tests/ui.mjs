@@ -1386,6 +1386,38 @@ await step('Explosion: neuer Schnitt nach „Zusammen“ bewegt nur das neue Tei
   return `${n1} -> ${n2} Teile, ${n2 - n1} neu bewegt, alle anderen an ihrem Platz`;
 });
 
+await step('Explosion: Griff zieht ein Teil entlang seiner eigenen Richtung, angehängte Teile gehen mit', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await click(await onModel(0.55));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await api(() => { for (let i = 0; i < window.__schnittwerk.pulls.length; i++) window.__schnittwerk.setPull(i, 0); });
+  await page.$eval('#explode', (e) => { e.value = '20'; e.dispatchEvent(new Event('input', { bubbles: true })); }); await page.waitForTimeout(500);
+  // the directions follow the cut faces, which the worker finds in the background after the cut
+  await page.waitForFunction(() => window.__schnittwerk.pullDirs.some((d) => d), null, { timeout: 30000, polling: 100 }).catch(() => {});
+  const dirs = await api(() => window.__schnittwerk.pullDirs), n = dirs.length;
+  let checked = 0, carried = 0;
+  for (let i = 0; i < n; i++) {
+    if (!dirs[i]) continue;
+    const before = await api(() => window.__schnittwerk.meshPos);
+    await api((i) => window.__schnittwerk.setPull(i, 10), i); await page.waitForTimeout(250);
+    const after = await api(() => window.__schnittwerk.meshPos);
+    const want = dirs[i].map((v) => v * 10), mv = (j) => after[j].map((v, k) => v - before[j][k]);
+    const own = mv(i);
+    expect(own.every((v, k) => Math.abs(v - want[k]) < 0.25), `Teil ${i} läuft nicht entlang seiner eigenen Richtung: ${own} statt ${want.map((v) => v.toFixed(1))}`);
+    for (let j = 0; j < n; j++) if (j !== i) { const d = mv(j); if (Math.hypot(...d) > 0.1) { expect(d.every((v, k) => Math.abs(v - want[k]) < 0.25), `Teil ${j} bewegt sich anders als Teil ${i}, an dem es hängt: ${d}`); carried++; } }
+    await api((i) => window.__schnittwerk.setPull(i, 0), i); await page.waitForTimeout(150);
+    checked++;
+  }
+  expect(checked >= 1, 'kein Teil mit Griffrichtung');
+  return `${n} Teile, ${checked} Griffe geprüft, ${carried} mitgenommene Teile`;
+});
+
 await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtungen', async () => {
   await fresh(); await press('w');
   await click(await onModel(HEAD));
