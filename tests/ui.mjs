@@ -329,13 +329,14 @@ await step('Schnitt nachträglich bearbeiten', async () => {
 await step('Stummel: Schnitt um ein schon geschnittenes Teil lässt dessen Aufnahme frei', async () => {
   // A small piece with a stub is cut first, then a larger piece around it: the pocket of the first stub must stay
   // open in both new parts, so no two parts overlap
-  const pathCut = async (pts, depth) => {
+  const pathCut = async (pts, depth, open = false) => {
     await press('d');
     for (const xy of [...pts, pts[0]]) await click(xy);
     await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
     await page.click('[data-cutkind="plane"]');
     await page.fill('#cutDepth', String(depth)); await page.press('#cutDepth', 'Tab'); await page.waitForTimeout(400); await idle();
     await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+    if (open) return;
     if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await idle(); }
     await api(() => { const e = document.getElementById('explode'); e.value = 0; e.dispatchEvent(new Event('input')); window.__schnittwerk.pulls.forEach((v, i) => window.__schnittwerk.setPull(i, 0)); }); await page.waitForTimeout(400);
   };
@@ -345,11 +346,27 @@ await step('Stummel: Schnitt um ein schon geschnittenes Teil lässt dessen Aufna
   expect((await nParts()) === 2, `erster Schnitt: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
   const o1 = await api(() => window.__schnittwerk.overlapMax());
   await page.click('#parts li.part:nth-child(1)'); await idle();
-  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3);
+  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3, true);
   expect((await nParts()) === 3, `zweiter Schnitt: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
   const o2 = await api(() => window.__schnittwerk.overlapMax());
   expect(o2.v < 0.05, `Teile ${o2.i + 1} und ${o2.j + 1} überschneiden sich um ${o2.v} mm³ an einem Stück (die Aufnahme des ersten Stummels ist zugefüllt)`);
-  return `größte Überschneidung an einem Stück: nach Schnitt 1 ${o1.v} mm³, nach Schnitt 2 ${o2.v} mm³`;
+  // the same under "Edit cut": a longer stub cuts both pieces again
+  expect(await page.isVisible('#recutDone'), 'Karte „Schnitt bearbeiten“ nicht offen');
+  await page.fill('#cutDepth', '4'); await page.press('#cutDepth', 'Tab');
+  await waitStatus(/Schnitt angepasst|Fehler|keine Trennlinie/); await idle();
+  expect((await nParts()) === 3, `nach „Schnitt bearbeiten“: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o3 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o3.v < 0.1, `nach „Schnitt bearbeiten“: Teile ${o3.i + 1} und ${o3.j + 1} überschneiden sich um ${o3.v} mm³ an einem Stück`);
+  await page.click('#recutDone'); await idle();
+  // the other order: the larger piece first, then a small one out of it (a click on another part only picks that part)
+  await fresh();
+  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3);
+  await page.keyboard.press('Escape'); await idle();
+  await pathCut(await ring(0.44, 0.48, 0.47, 0.53), 1.5);
+  expect((await nParts()) === 3, `andere Reihenfolge: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o4 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o4.v < 0.05, `andere Reihenfolge: Teile ${o4.i + 1} und ${o4.j + 1} überschneiden sich um ${o4.v} mm³ an einem Stück`);
+  return `größte Überschneidung an einem Stück: nach Schnitt 1 ${o1.v} mm³, nach Schnitt 2 ${o2.v} mm³, nach „Schnitt bearbeiten“ ${o3.v} mm³, andere Reihenfolge ${o4.v} mm³ (${(await status()).slice(0, 60)})`;
 });
 
 await step('Zauberstab: nur Schnittart, Einsatz schneiden', async () => {

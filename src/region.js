@@ -2603,38 +2603,40 @@ function regionCapsFlush(ctx, idxs) {
 // closes the new line: the side closed with that cap then counts the pocket as solid, and the pocket is lost.
 // Such a side, and any side with material outside the body, is intersected with the body again: by winding number
 // that also undoes the inside-out pieces a cap gives where it crosses the side's own faces.
+// Material outside the body can only appear at the caps, and the caps bound the selected side: everything is worked
+// out in a box around that side, so the large rest is never compared with the whole body. In a window the box also
+// stays clear of the window sides, which the parts and the body share.
 const HOLLOW_MIN = 1e-3; // mm³: smaller pieces outside the body are boolean noise along shared faces
 function keepWithinBody(ctx, win) {
-  const body = rawM(ctx.body);
-  let inner = null, keep = null;
+  const body = rawM(ctx.body), ab = rawM(ctx.A).boundingBox();
+  let lo = ab.min.map((v) => v - 1), hi = ab.max.map((v) => v + 1);
+  if (win) { lo = lo.map((v, k) => Math.max(v, win.min[k] + 0.05)); hi = hi.map((v, k) => Math.min(v, win.max[k] - 0.05)); }
+  if (hi.some((v, k) => v <= lo[k])) return;
+  const box = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo), bodyIn = body.intersect(box);
+  let keep = null;
   for (const side of ['A', 'B']) {
-    const cur = ctx[side], m = rawM(cur);
-    if (win && !inner) {
-      const lo = win.min.map((v) => v + 0.05), hi = win.max.map((v) => v - 0.05);
-      if (hi.some((v, k) => v <= lo[k])) return;
-      inner = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo);
-    }
-    let out = m.subtract(body);
-    if (inner) { const r = out.intersect(inner); out.delete(); out = r; }
+    const cur = ctx[side], m = rawM(cur), mIn = m.intersect(box), out = mIn.subtract(bodyIn);
+    mIn.delete();
     const bad = out.decompose().reduce((n, q) => { const v = Math.abs(q.volume()); q.delete(); return n || v > HOLLOW_MIN; }, false);
     out.delete();
     if (!bad) continue;
-    // in a window the parts and the body share the box sides: outside the inner box everything is kept as it is
+    // outside the box everything is kept as it is
     if (!keep) {
-      if (!inner) keep = body;
-      else { const b = m.boundingBox(), bb = body.boundingBox(), lo = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k]) - 1), hi = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k]) + 1); const big = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo), ring = big.subtract(inner); big.delete(); keep = body.add(ring); ring.delete(); }
+      const b = m.boundingBox(), bb = body.boundingBox(), lo2 = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k], lo[k]) - 1), hi2 = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k], hi[k]) + 1);
+      const big = W.Manifold.cube(hi2.map((v, k) => v - lo2[k]), false).translate(lo2), ring = big.subtract(box);
+      big.delete(); keep = bodyIn.add(ring); ring.delete();
     }
     const next = m.intersect(keep);
     if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; }
   }
   // where both sides still claim the same material (next to the old pocket), the selected side keeps it
   if (keep) {
-    const a = inner ? rawM(ctx.A).intersect(inner) : rawM(ctx.A), cur = ctx.B;
-    const next = rawM(cur).subtract(a); if (a !== rawM(ctx.A)) a.delete();
+    const a = rawM(ctx.A).intersect(box), cur = ctx.B, next = rawM(cur).subtract(a);
+    a.delete();
     if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx.B = next; }
+    keep.delete();
   }
-  if (inner) inner.delete();
-  if (keep && keep !== body) keep.delete();
+  box.delete(); bodyIn.delete();
 }
 // Inserts, pins and connectors of the given lines
 function regionCapsMain(ctx, idxs) {
