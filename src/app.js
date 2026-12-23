@@ -39,6 +39,7 @@ import { setupSettings } from './ui/settings.js';
 import { setupHistory } from './ui/history.js';
 import { setupHandTool } from './ui/hand-tool.js';
 import { arrowScreens, setupPullArrows } from './ui/pull-arrow.js';
+import { partLabelLayoutTime, partLabelScreens, setupPartLabels } from './ui/part-labels.js';
 import { setupStubHandles, stubHandleScreens } from './ui/stub-handles.js';
 import { depthHandleScreens, setupContourDepth } from './ui/contour-depth.js';
 import { setupPrinter } from './ui/printer.js';
@@ -74,6 +75,7 @@ setupHistory();
 setupCutPlane();
 setupHandTool();
 setupPullArrows();
+setupPartLabels();
 setupStubHandles();
 setupContourDepth();
 setupPrinter();
@@ -103,6 +105,9 @@ setupLanguage();
 // For automated tests: world point -> screen coordinates
 window.__schnittwerk = {
   get arrows() { return arrowScreens(); },
+  get labels() { return partLabelScreens(); },
+  get selected() { return state.selected; },
+  labelLayoutTime: () => partLabelLayoutTime(),
   // Test helper: can part i be pulled out of part j straight along dir without running into it?
   async slideFree(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return r.straight.free === Infinity; },
   get pullDirs() { return state.parts.map((p) => p._pullDir && p._pullDir.map((v) => +v.toFixed(3))); },

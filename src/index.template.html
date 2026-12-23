@@ -136,6 +136,8 @@ ol.stepper li.done::before { background: color-mix(in srgb, var(--accent) 55%, v
 /* Parts list */
 ul#parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 li.part { display: grid; grid-template-columns: 12px minmax(0,1fr) auto auto auto auto; gap: 6px; align-items: center; padding: 7px 8px; border: 1px solid transparent; border-radius: 7px; background: var(--panel-2); }
+li.part.flash { animation: partflash .9s ease-out; }
+@keyframes partflash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
 li.part.sel { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); }
 .sw { width: 12px; height: 12px; border-radius: 3px; }
 .sw.ring { border: 2px solid var(--fg-soft); border-radius: 50%; }
@@ -219,6 +221,7 @@ body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox
 .hintcard .ico svg { width: 18px; height: 18px; }
 .viewtools { position: absolute; right: 12px; bottom: 12px; right: max(12px, env(safe-area-inset-right, 0px)); display: flex; gap: 10px; align-items: center; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 12px; z-index: 2; color: var(--fg-soft); }
 .viewtools input { width: 84px; }
+#partLabels[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, var(--panel-2)); border-color: var(--accent); color: var(--fg); }
 .viewtools select { font-size: 12px; padding: 3px 6px; width: auto; }
 /* The two buttons keep their place and width (greyed out instead of hidden), so the bar does not shift under the pointer while the slider is dragged */
 .viewtools button.mini { min-width: 96px; white-space: nowrap; }
@@ -993,7 +996,7 @@ body.paint-mode #cutFine { display: none !important; }
         <div class="set-foot"><span class="okdot"></span>Änderungen gelten sofort.<span class="spacer"></span><span><kbd>Strg</kbd> + <kbd>,</kbd> öffnet dieses Fenster</span></div>
       </dialog>
       <div id="autosaveBar" hidden><span id="autosaveText"></span><button id="autosaveOpen" type="button">Öffnen</button><button id="autosaveDrop" type="button">Verwerfen</button></div>
-      <div class="viewtools" title="Teile auseinanderziehen. Am runden Griff ziehst du ein einzelnes Teil heraus. Strg + Ziehen verschiebt ein Teil von Hand. Zurück an den Platz: Strg + Doppelklick auf das Teil, der Pfeil in der Teileliste oder „Alle zurück“."><span>Explosion</span><select id="explodeMode" aria-label="Richtung der Explosion"><option value="axis" selected>Automatisch (Steckrichtung)</option><option value="center">Von der Mitte weg</option><option value="plate">Auf der Druckplatte</option></select><input id="explode" type="range" min="0" max="100" step="1" value="0" aria-label="Abstand in mm"><span id="explodeVal" class="mono">0 mm</span><button id="explodeToggle" class="mini" disabled aria-pressed="false" title="Alle Teile an ihren Platz setzen und wieder auseinanderziehen, zum schnellen Vergleichen">Zusammen</button><button id="placesReset" class="mini" disabled title="Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)"><svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg> Alle zurück</button></div>
+      <div class="viewtools" title="Teile auseinanderziehen. Am runden Griff ziehst du ein einzelnes Teil heraus. Strg + Ziehen verschiebt ein Teil von Hand. Zurück an den Platz: Strg + Doppelklick auf das Teil, der Pfeil in der Teileliste oder „Alle zurück“."><span>Explosion</span><select id="explodeMode" aria-label="Richtung der Explosion"><option value="axis" selected>Automatisch (Steckrichtung)</option><option value="center">Von der Mitte weg</option><option value="plate">Auf der Druckplatte</option></select><input id="explode" type="range" min="0" max="100" step="1" value="0" aria-label="Abstand in mm"><span id="explodeVal" class="mono">0 mm</span><button id="explodeToggle" class="mini" disabled aria-pressed="false" title="Alle Teile an ihren Platz setzen und wieder auseinanderziehen, zum schnellen Vergleichen">Zusammen</button><button id="partLabels" class="mini" aria-pressed="false" title="Namen der Teile in der Ansicht einblenden. Ein Klick auf einen Namen wählt das Teil aus.">Namen</button><button id="placesReset" class="mini" disabled title="Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)"><svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg> Alle zurück</button></div>
     </div>
   </main>
 

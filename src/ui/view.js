@@ -12,6 +12,7 @@ import { addPaintOverlay } from './paint.js';
 import { handMark } from './hand-tool.js';
 import { xfAdjust, xfm } from './transform.js';
 import { pullArrowsSync } from './pull-arrow.js';
+import { partLabelsSync } from './part-labels.js';
 import { pickRoot } from '../explode-tree.js';
 import { cur, partYaw, yawBox } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
@@ -280,6 +281,7 @@ export function applyExplode() {
   });
   syncPlaceButtons();
   pullArrowsSync();
+  partLabelsSync();
   xfAdjust();
 }
 // "Back to place" buttons: visible only while parts are moved by hand in the current view
@@ -348,7 +350,7 @@ function glideFrom(prev) {
   if (window.__noExplodeAnim || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
   const to = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
   if (!prev.some((q, i) => q && to[i] && q.distanceToSquared(to[i]) > 1e-6)) return;
-  const t0 = performance.now(), D = 280, set = (f) => { state.parts.forEach((p, i) => { if (!p.mesh || !prev[i] || !to[i]) return; p.mesh.position.lerpVectors(prev[i], to[i], f); if (p.pick) p.pick.position.copy(p.mesh.position); }); pullArrowsSync(); xfAdjust(); };
+  const t0 = performance.now(), D = 280, set = (f) => { state.parts.forEach((p, i) => { if (!p.mesh || !prev[i] || !to[i]) return; p.mesh.position.lerpVectors(prev[i], to[i], f); if (p.pick) p.pick.position.copy(p.mesh.position); }); pullArrowsSync(); partLabelsSync(); xfAdjust(); };
   set(0);
   const step = () => {
     const x = Math.min(1, (performance.now() - t0) / D), f = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;

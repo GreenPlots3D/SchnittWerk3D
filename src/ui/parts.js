@@ -16,6 +16,7 @@ import { updatePlanePreview } from './cut-plane.js';
 import { clearSuggestions } from './suggest.js';
 import { refreshAll } from './modes.js';
 import { tl, tln, tlNum } from '../i18n.js';
+import { partLabelsSync } from './part-labels.js';
 
 export let partNo = 0;
 export let seamNo = 0; // last assigned seam number (engraving)
@@ -169,6 +170,7 @@ export function renderPartList() {
     ul.append(li);
   });
   updateUndoButtons();
+  partLabelsSync();
   $('partCount').textContent = tln(state.parts.length, '1 Teil', '{n} Teile');
   $('partCount').title = '';
   const any = state.parts.length > 0;

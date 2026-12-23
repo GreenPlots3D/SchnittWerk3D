@@ -1412,6 +1412,34 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   return `Zwischenstand ${norm(mid).toFixed(1)} von ${norm(apart).toFixed(1)}`;
 });
 
+await step('Explosion: Teilenamen ein/aus, Klick wählt das Teil', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  expect((await nParts()) === 2, 'Kopf nicht abgeschnitten');
+  await api(() => { const e = document.getElementById('explode'); e.value = 30; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(300);
+  expect((await page.getAttribute('#partLabels', 'aria-pressed')) === 'false', 'Namen sind anfangs an');
+  expect((await api(() => window.__schnittwerk.labels)).length === 0, 'Namen sichtbar, obwohl aus');
+  await page.click('#partLabels'); await page.waitForTimeout(300);
+  const L = await api(() => window.__schnittwerk.labels);
+  expect(L.length === 2 && L.every((l) => l.box), 'nicht beide Teile beschriftet: ' + JSON.stringify(L.map((l) => l.name)));
+  const [a, b] = L.map((l) => l.box);
+  expect(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'Namen überdecken sich');
+  const names = await page.$$eval('#parts li .pn', (e) => e.map((x) => x.textContent));
+  expect(L.every((l) => l.name === names[l.i]), 'Name passt nicht zur Teileliste');
+  // a click on the label of the other part selects it
+  const sel0 = await api(() => window.__schnittwerk.selected), other = L.find((l) => l.i !== sel0);
+  await click([other.box.x + other.box.w / 2, other.box.y + other.box.h / 2]);
+  expect((await api(() => window.__schnittwerk.selected)) === other.i, 'Klick auf den Namen wählt das Teil nicht aus');
+  expect(await page.$eval(`#parts li:nth-child(${other.i + 1})`, (e) => e.classList.contains('sel')), 'Teil in der Liste nicht hervorgehoben');
+  expect(Number(await page.$eval('#explode', (e) => e.value)) === 30, 'Klick auf den Namen verändert die Explosion');
+  const ms = await api(() => window.__schnittwerk.labelLayoutTime());
+  await page.click('#partLabels'); await page.waitForTimeout(300);
+  expect((await api(() => window.__schnittwerk.labels)).length === 0, 'Namen bleiben nach dem Ausschalten');
+  return `${L.map((l) => l.name).join(', ')}, Layout ${ms.toFixed(2)} ms`;
+});
+
 await step('Plattenansicht: zu große Teile, Verschieben mit Strg', async () => {
   // Parts larger than the bed must not reach into the neighbouring plates, and parts moved by hand in the plate
   // view must stay on the plate (no height offset)
