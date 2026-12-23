@@ -911,11 +911,14 @@ await step('Kontur: Zeichnung folgt der 3D-Ansicht, erster Punkt hält sie fest'
   const settle = async () => { let a = await camW(); for (let i = 0; i < 40; i++) { await page.waitForTimeout(250); const b = await camW(); if (ang(a, b) < 0.01) return; a = b; } };
   const drag = async (dx, dy) => { await page.mouse.move(vp[0], vp[1]); await page.mouse.down(); for (let i = 1; i <= 8; i++) await page.mouse.move(vp[0] + (dx * i) / 8, vp[1] + (dy * i) / 8); await page.mouse.up(); await settle(); await page.waitForTimeout(400); };
   await drag(160, -60);
-  const st1 = await api(() => window.__schnittwerk.contourState);
+  // drawing direction and camera read in one go, so a camera still gliding cannot make them differ
+  const both = await api(() => ({ st: window.__schnittwerk.contourState, cam: window.__schnittwerk.cameraBack() }));
+  const st1 = both.st;
   expect(ang(vw(st1), vw(st0)) > 10, `Zeichnung ist nicht mitgedreht (${ang(vw(st1), vw(st0)).toFixed(1)}°)`);
-  expect(ang(vw(st1), await camW()) < 0.5, `Zeichnung hinkt der 3D-Ansicht hinterher (${ang(vw(st1), await camW()).toFixed(2)}°, ${JSON.stringify(vw(st1))} / ${JSON.stringify(await camW())})`);
-  const ink = await api(() => { const c = document.getElementById('draw'), x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 4) if (x[i] > 0) n++; return n; });
-  expect(ink > 1000, 'Zeichenfläche leer');
+  expect(ang(vw(st1), both.cam) < 0.5, `Zeichnung hinkt der 3D-Ansicht hinterher (${ang(vw(st1), both.cam).toFixed(2)}°)`);
+  // the drawing is redrawn on the next frame: wait for it rather than reading it at once
+  const inked = await page.waitForFunction(() => { const c = document.getElementById('draw'), x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < x.length; i += 4) if (x[i] > 0) n++; return n > 1000; }, null, { timeout: 10000 }).then(() => true, () => false);
+  expect(inked, 'Zeichenfläche leer');
   // the first point fixes the direction; turning the 3D view afterwards leaves the drawing alone
   const r = await api(() => { const e = document.getElementById('draw').getBoundingClientRect(); return [e.x + e.width / 2, e.y + e.height / 2]; });
   await click(r); await click([r[0] + 40, r[1] + 30]);
@@ -952,6 +955,26 @@ await step('Kontur: Zeichnung folgt der 3D-Ansicht, erster Punkt hält sie fest'
   expect((await nParts()) === 2, `Teile: ${await nParts()} statt 2 (${(await status()).slice(0, 100)})`);
   expect((await api(() => window.__schnittwerk.contourState)).following, 'nach dem Schnitt folgt die Zeichnung nicht wieder der 3D-Ansicht');
   return 'folgt, hält fest, zurückholen, Raster/Alt, Schnitt in gedrehter Ansicht';
+});
+
+await step('Kontur: freie Ansicht zeigt ein hoch liegendes Teil aus jeder Richtung', async () => {
+  // the head as its own part lies far above the origin: seen from below, the shaded drawing used to vanish
+  await fresh(); await press('k'); await frontView();
+  const R = [[-35, 135], [35, 135], [35, 195], [-35, 195]];
+  for (const q of [...R, R[0]]) await clickMm(q);
+  await page.click('#cutBtn'); await waitStatus(/Geschnitten/); await idle();
+  expect((await nParts()) === 2, `Teile: ${await nParts()} statt 2`);
+  const v = await api(() => window.__schnittwerk.partVols), k = v.indexOf(Math.min(...v));
+  await api((i) => document.querySelectorAll('#parts li.part .pname')[i].click(), k); await idle();
+  await page.selectOption('#view', 'free'); await page.waitForTimeout(500);
+  const out = [];
+  for (const [name, d] of [['vorn', [0, -1, 0]], ['seitlich', [1, 0, 0]], ['schräg oben', [0, -1, 1]], ['oben', [0, 0.001, 1]], ['schräg unten', [0, -1, -1]], ['unten', [0, 0.001, -1]]]) {
+    await api((d) => window.__schnittwerk.cameraDir(d), d); await page.waitForTimeout(1500);
+    const c = await api(() => window.__schnittwerk.contourShadeCover);
+    out.push(`${name} ${(c * 100).toFixed(1)} %`);
+    expect(c > 0.005, `von ${name} kein schattiertes Teil in der Zeichnung (${(c * 100).toFixed(2)} %)`);
+  }
+  return out.join(', ');
 });
 
 await step('Kontur: Puzzle-Profil greift ineinander', async () => {

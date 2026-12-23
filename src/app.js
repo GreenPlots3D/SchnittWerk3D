@@ -20,7 +20,7 @@ import { hitAt, setupPointer } from './ui/pointer.js';
 import { cur } from './ui/parts.js';
 import { asList, autosaveNow, loadProject, setupProject } from './ui/project.js';
 import { planeOffset, setupCutPlane } from './ui/cut-plane.js';
-import { contourChanged, contourDepth, contourExtHit, contourFollowing, xf, setupContour } from './ui/contour.js';
+import { contourChanged, contourDepth, contourExtHit, contourFollowing, contourShadeCover, xf, setupContour } from './ui/contour.js';
 import { lassoClick, lassoClose, setupLasso } from './ui/lasso.js';
 import { convertToPath, setupWandPath } from './ui/wand-path.js';
 import { brushCursor, setupBrush } from './ui/brush.js';
@@ -220,6 +220,8 @@ window.__schnittwerk = {
   get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, sel: $('view').value, following: contourFollowing(), restore: !$('contourRestore').hidden, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
   contourPx(mm) { return xf ? xf.toPx(mm) : null; },
   orbitStep(a) { const o = controls.target, p = camera.position.clone().sub(o); p.applyAxisAngle(new THREE.Vector3(0, 0, 1), a); camera.position.copy(o).add(p); controls.update(); },
+  cameraDir(d) { const o = controls.target, D = camera.position.distanceTo(o), v = new THREE.Vector3(...d).normalize(); camera.position.copy(o).addScaledVector(v, D); controls.update(); },
+  get contourShadeCover() { return contourShadeCover(); },
   cameraBack() { camera.updateMatrixWorld(); const e = camera.matrixWorld.elements, l = Math.hypot(e[8], e[9], e[10]); return [e[8] / l, e[9] / l, e[10] / l]; },
   get contourDepth() { return contourDepth(); },
   get contourExtHit() { return contourExtHit; },

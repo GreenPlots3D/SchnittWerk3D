@@ -177,6 +177,14 @@ function coarseGeometry(p) {
   }
   return g;
 }
+// Share of the drawing covered by the shaded model (sampled), for checks
+export function contourShadeCover() {
+  if (!shade.img || !shade.key) return 0;
+  const c = shade.img, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0, k = 0;
+  for (let i = 3; i < d.length; i += 4 * 7, k++) if (d[i] > 0) n++;
+  return k ? n / k : 0;
+}
 function drawShaded(r, dpr, V, coarse) {
   const p = cur(); if (!p || !p.mesh || !V) return false;
   const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
@@ -188,9 +196,11 @@ function drawShaded(r, dpr, V, coarse) {
       const S = partSphere(p), u = new THREE.Vector3(...V.u), v = new THREE.Vector3(...V.v), w = new THREE.Vector3(...V.w);
       shade.mesh.geometry = geo;
       shade.mesh.material.color.set(cssVar('--accent')).lerp(new THREE.Color(cssVar('--fg-soft')), 0.45);
-      // parallel camera on the view axis in front of the part (frame origin in u and v), looking along -w with v up
+      // parallel camera on the view axis in front of the part (frame origin in u and v), looking along -w with v up.
+      // It looks at a point behind itself, not at the origin: a part far from the origin puts the camera on the far
+      // side of it (negative distance along w), and looking at the origin would then turn the camera around.
       const cam = shade.cam, [mx0, my1] = xf.toMm(0, 0), [mx1, my0] = xf.toMm(r.width, r.height);
-      cam.position.copy(w).multiplyScalar(dot3(S.c, V.w) + S.r + 10); cam.up.copy(v); cam.lookAt(0, 0, 0);
+      cam.position.copy(w).multiplyScalar(dot3(S.c, V.w) + S.r + 10); cam.up.copy(v); cam.lookAt(cam.position.clone().sub(w));
       cam.left = mx0; cam.right = mx1; cam.top = my1; cam.bottom = my0;
       cam.near = 1; cam.far = 2 * S.r + 20; cam.updateProjectionMatrix();
       shade.light.position.copy(w).multiplyScalar(0.8).addScaledVector(v, 0.5).addScaledVector(u, -0.3); shade.light.target.position.set(0, 0, 0);
