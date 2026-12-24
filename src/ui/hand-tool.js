@@ -22,7 +22,7 @@ const partDrag = { i: -1, plane: new THREE.Plane(), start: null, off0: null };
 // handSel holds the selected part indices; state.selected stays the primary (last clicked) part.
 function handValid() {
   for (const i of [...handSel]) if (!state.parts[i]) handSel.delete(i);
-  if (!handSel.size && state.parts[state.selected]) handSel.add(state.selected);
+  if (!handSel.size && state.picked && state.parts[state.selected]) handSel.add(state.selected);
 }
 // Highlight: tinted material plus a bounding box that moves with the part
 export function handMark() {
@@ -37,11 +37,11 @@ export function handMark() {
       box = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(...b.min.map((v) => v - pad)), new THREE.Vector3(...b.max.map((v) => v + pad))), 0x38d6ff);
       box.userData.handBox = true; box.raycast = () => {}; p.mesh.add(box);
     } else if (!sel && box) { box.removeFromParent(); box.geometry.dispose(); box.material.dispose(); }
-    p.mesh.material.emissive = new THREE.Color(sel ? HAND_EMISSIVE : i === state.selected && state.parts.length > 1 ? 0x222222 : 0x000000);
+    p.mesh.material.emissive = new THREE.Color(sel ? HAND_EMISSIVE : state.picked && i === state.selected && state.parts.length > 1 ? 0x222222 : 0x000000);
   });
   if (on) {
     const n = handSel.size, names = [...handSel].map((i) => state.parts[i].name);
-    $('handInfo').textContent = n === 1 ? tl('Ausgewählt: {name}', { name: names[0] }) : tl('{n} Teile ausgewählt: {names}', { n, names: names.slice(0, 4).join(', ') + (n > 4 ? ' …' : '') });
+    $('handInfo').textContent = n === 0 ? tl('Erst ein Teil anklicken.') : n === 1 ? tl('Ausgewählt: {name}', { name: names[0] }) : tl('{n} Teile ausgewählt: {names}', { n, names: names.slice(0, 4).join(', ') + (n > 4 ? ' …' : '') });
     $('handDel').disabled = state.parts.length - n < 1;
     $('handReset').disabled = ![...handSel].some((i) => state.parts[i][offKey()]);
     document.querySelectorAll('#parts li.part:not(.dowel)').forEach((li, i) => li.classList.toggle('sel', handSel.has(i)));
@@ -51,13 +51,14 @@ export function handPick(i, add) {
   if (add) { if (handSel.has(i) && handSel.size > 1) handSel.delete(i); else handSel.add(i); }
   else if (!handSel.has(i)) { handSel.clear(); handSel.add(i); }
   const prim = handSel.has(i) ? i : [...handSel].pop();
-  if (prim !== state.selected) selectPart(prim); else handMark();
+  if (prim !== state.selected || !state.picked) selectPart(prim); else handMark();
 }
 export function handSelectAll() { state.parts.forEach((p, i) => { if (!p.hidden) handSel.add(i); }); handMark(); }
 export function handDelete() {
   if (state.working) return;
   handValid();
   const idx = [...handSel].sort((a, b) => b - a);
+  if (!idx.length) return;
   if (state.parts.length - idx.length < 1) { status(tl('Mindestens ein Teil muss bleiben. Für etwas Neues einfach ein anderes Modell öffnen.'), 'info'); return; }
   const names = idx.map((i) => state.parts[i].name).reverse();
   state.history.push(snapCut(idx.length === 1 ? tl('Entfernen: {name}', { name: names[0] }) : tl('Entfernen: {n} Teile', { n: idx.length }))); state.redo = []; trimHistory();

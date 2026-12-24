@@ -68,7 +68,11 @@ export function ensureSeams(only = null) {
   const parts = used.map((i) => { const a = hiArrays(P[i]) || partLoArrays(P[i]); return { pos: a.pos, tri: a.tri }; });
   const run = workerCallSeams({ job: 'seams', parts, pairs: miss.map(([i, j]) => [at.get(i), at.get(j)]) }).then((r) => {
     r.out.forEach(({ i, j, caps }) => { const A = P[used[i]], B = P[used[j]]; A._seams = A._seams || new Map(); A._seams.set(B.m, caps); });
-  }).catch((e) => console.warn('Nahtsuche im Hintergrund fehlgeschlagen', e)).finally(() => { if (seamRun === run) seamRun = null; });
+  }).catch((e) => {
+    console.warn('Nahtsuche im Hintergrund fehlgeschlagen', e);
+    // Without a result the pairs count as having no seam, so the view neither waits for them nor searches again
+    for (const [i, j] of miss) { const A = P[i]; A._seams = A._seams || new Map(); if (!A._seams.has(P[j].m)) A._seams.set(P[j].m, []); }
+  }).finally(() => { if (seamRun === run) seamRun = null; });
   if (!only) seamRun = run;
   return run;
 }

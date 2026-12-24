@@ -326,6 +326,78 @@ await step('Schnitt nachträglich bearbeiten', async () => {
   return `Stummel 3 -> 6 mm: kleines Teil ${vb[0]} -> ${va[0]} mm³, Einsatz ok`;
 });
 
+await step('Stummel: Schnitt um ein schon geschnittenes Teil lässt dessen Aufnahme frei', async () => {
+  // A small piece with a stub is cut first, then a larger piece around it: the pocket of the first stub must stay
+  // open in both new parts, so no two parts overlap
+  const pathCut = async (pts, depth, open = false) => {
+    await press('d');
+    for (const xy of [...pts, pts[0]]) await click(xy);
+    await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+    await page.click('[data-cutkind="plane"]');
+    await page.fill('#cutDepth', String(depth)); await page.press('#cutDepth', 'Tab'); await page.waitForTimeout(400); await idle();
+    await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+    if (open) return;
+    if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await idle(); }
+    await api(() => { const e = document.getElementById('explode'); e.value = 0; e.dispatchEvent(new Event('input')); window.__schnittwerk.pulls.forEach((v, i) => window.__schnittwerk.setPull(i, 0)); }); await page.waitForTimeout(400);
+  };
+  const ring = async (fz0, fz1, fx0, fx1) => [await onModel(fz0, fx0), await onModel(fz0, fx1), await onModel(fz1, fx1), await onModel(fz1, fx0)];
+  await fresh();
+  await pathCut(await ring(0.42, 0.5, 0.44, 0.56), 2);
+  expect((await nParts()) === 2, `erster Schnitt: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o1 = await api(() => window.__schnittwerk.overlapMax());
+  await page.click('#parts li.part:nth-child(1)'); await idle();
+  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3, true);
+  expect((await nParts()) === 3, `zweiter Schnitt: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o2 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o2.v < 0.05, `Teile ${o2.i + 1} und ${o2.j + 1} überschneiden sich um ${o2.v} mm³ an einem Stück (die Aufnahme des ersten Stummels ist zugefüllt)`);
+  // no paper-thin fins of the old pocket wall on any part (left over they cover hundreds of mm²; where a cut face meets
+  // the surface at a flat angle a few mm² count as thin anyway), and the new part slides out along its handle direction
+  const thin2 = []; for (let i = 0; i < 3; i++) thin2.push(+(await api((i) => window.__schnittwerk.thinArea(i), i)).toFixed(3));
+  expect(thin2.every((a) => a < 25), `hauchdünne Reste an den Teilen (mm²): ${thin2.join(', ')}`);
+  await page.waitForFunction(() => window.__schnittwerk.pullDirs.some((d) => d), null, { timeout: 30000, polling: 100 }).catch(() => {});
+  // the rest is the largest part, the new outer piece the second largest
+  const vols2 = (await api(() => window.__schnittwerk.partInfo2)).map((p) => p[1]), order2 = vols2.map((v, i) => i).sort((a, b) => vols2[b] - vols2[a]);
+  const rest2 = order2[0], sel2 = order2[1], dir2 = (await api(() => window.__schnittwerk.pullDirs))[sel2];
+  expect(dir2, 'keine Griffrichtung für das neue Teil');
+  expect(await api(([i, j, d]) => window.__schnittwerk.slideFree(i, j, d), [sel2, rest2, dir2]), `das neue Teil läuft entlang seiner Griffrichtung ${dir2} in den Rest`);
+  // the first piece comes out through the hole of the new one: nothing of the new piece or the rest stands in the hole
+  const small2 = order2[2], dirS = (await api(() => window.__schnittwerk.pullDirs))[small2];
+  expect(dirS, 'keine Griffrichtung für das erste Teil');
+  for (const j of [sel2, rest2]) expect(await api(([i, j, d]) => window.__schnittwerk.slideFree(i, j, d), [small2, j, dirS]), `das erste Teil stößt beim Herausziehen entlang ${dirS} an Teil ${j + 1} (Rest im Loch)`);
+  // the same under "Edit cut": a longer stub cuts both pieces again
+  expect(await page.isVisible('#recutDone'), 'Karte „Schnitt bearbeiten“ nicht offen');
+  await page.fill('#cutDepth', '4'); await page.press('#cutDepth', 'Tab');
+  await waitStatus(/Schnitt angepasst|Fehler|keine Trennlinie/); await idle();
+  expect((await nParts()) === 3, `nach „Schnitt bearbeiten“: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o3 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o3.v < 0.1, `nach „Schnitt bearbeiten“: Teile ${o3.i + 1} und ${o3.j + 1} überschneiden sich um ${o3.v} mm³ an einem Stück`);
+  await page.click('#recutDone'); await idle();
+  // the small piece deleted before the second cut: its pocket in the rest stays a pocket
+  await fresh();
+  await pathCut(await ring(0.42, 0.5, 0.44, 0.56), 2);
+  const v5 = (await api(() => window.__schnittwerk.partInfo2)).map((p) => p[1]), small5 = v5.indexOf(Math.min(...v5));
+  await page.click(`#parts li.part:nth-child(${small5 + 1}) button.delpart`); await page.waitForTimeout(600); await idle();
+  expect((await nParts()) === 1, `nach dem Löschen: ${await nParts()} Teile`);
+  await page.click('#parts li.part:nth-child(1)'); await idle();
+  const before5 = (await api(() => window.__schnittwerk.partInfo2))[0][1];
+  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3);
+  expect((await nParts()) === 2, `nach dem Löschen geschnitten: ${await nParts()} Teile`);
+  const o5 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o5.v < 0.05, `kleines Teil gelöscht: Teile ${o5.i + 1} und ${o5.j + 1} überschneiden sich um ${o5.v} mm³ an einem Stück`);
+  // with the pocket filled the two pieces would hold more material than the part they were cut from
+  const after5 = (await api(() => window.__schnittwerk.partInfo2)).reduce((s, p) => s + p[1], 0);
+  expect(after5 <= before5 + 1, `kleines Teil gelöscht: die Aufnahme ist zugefüllt (${before5} mm³ vor dem Schnitt, ${after5} mm³ danach)`);
+  // the other order: the larger piece first, then a small one out of it (a click on another part only picks that part)
+  await fresh();
+  await pathCut(await ring(0.36, 0.56, 0.34, 0.66), 3);
+  await page.keyboard.press('Escape'); await idle();
+  await pathCut(await ring(0.44, 0.48, 0.47, 0.53), 1.5);
+  expect((await nParts()) === 3, `andere Reihenfolge: ${await nParts()} Teile (${(await status()).slice(0, 100)})`);
+  const o4 = await api(() => window.__schnittwerk.overlapMax());
+  expect(o4.v < 0.05, `andere Reihenfolge: Teile ${o4.i + 1} und ${o4.j + 1} überschneiden sich um ${o4.v} mm³ an einem Stück`);
+  return `dünne Reste ${thin2.join('/')} mm²; größte Überschneidung an einem Stück: nach Schnitt 1 ${o1.v} mm³, nach Schnitt 2 ${o2.v} mm³, nach „Schnitt bearbeiten“ ${o3.v} mm³, andere Reihenfolge ${o4.v} mm³, kleines Teil gelöscht ${o5.v} mm³ (Volumen ${before5} -> ${after5} mm³)`;
+});
+
 await step('Zauberstab: nur Schnittart, Einsatz schneiden', async () => {
   // the cut menu offers only the cut kind; connectors live in the connector tool
   await fresh(); await press('w');
@@ -417,6 +489,49 @@ await step('Pinsel: über den Kopf malen', async () => {
   const st = await api(() => window.__schnittwerk.selStats);
   expect(st && st.sel > 0, 'nichts gemalt');
   return `Auswahl ${st.sel} Dreiecke`;
+});
+
+// a cut with a stub leaves a piece of the selection that no stub holds on the rest: separately selected areas each
+// get their own stub and must all come out, with the brush and with the magic wand
+await step('Stummel: getrennt ausgewählte Bereiche kommen alle heraus (Pinsel, Zauberstab)', async () => {
+  const out = [];
+  const cutAll = async (label, select, stub) => {
+    await fresh(); await select();
+    await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 });
+    await page.click('[data-cutkind="plane"]'); await page.waitForTimeout(300);
+    await page.fill('#cutDepth', '2'); await page.press('#cutDepth', 'Tab');
+    await page.waitForTimeout(400); await waitStatus(/Ausgewählt|Stummel angepasst/); await idle();
+    if (!stub) { await page.$eval('#cutFace', (e) => { e.value = 'line'; e.dispatchEvent(new Event('change')); }); await page.waitForTimeout(400); await idle(); }
+    const lines = await page.$$eval('#capList li', (l) => l.length);
+    await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+    const n = await nParts(), info = await api(() => window.__schnittwerk.partInfo2);
+    const rest = info.reduce((m, p, i) => (p[1] > info[m][1] ? i : m), 0);
+    let bodies = 0;
+    for (let i = 0; i < n; i++) if (i !== rest) bodies += (await api((i) => window.__schnittwerk.compVols(i), i)).filter((c) => c.v > 0.5).length;
+    if (stub) await page.$eval('#cutFace', (e) => { e.value = 'line'; e.dispatchEvent(new Event('change')); });
+    out.push(`${label} ${stub ? 'mit' : 'ohne'} Stummel: ${lines} Linien, ${bodies} Stücke`);
+    return { lines, bodies };
+  };
+  const brush = async () => {
+    await press('b');
+    for (const [fz, f0, f1] of [[HEAD, 0.15, 0.3], [HEAD, 0.7, 0.85]]) {
+      const a = await onModel(fz, f0), b = await onModel(fz, f1);
+      await page.mouse.move(a[0], a[1]); await page.mouse.down(); await page.mouse.move(b[0], b[1], { steps: 6 }); await page.mouse.up();
+      await page.waitForTimeout(500); await idle();
+    }
+  };
+  const wand = async () => {
+    await press('w');
+    await click(await onModel(HEAD)); await page.waitForTimeout(500); await idle();
+    const f = await onModel(0.05); await page.keyboard.down('Shift'); await click(f); await page.keyboard.up('Shift'); await page.waitForTimeout(500); await idle();
+  };
+  for (const [label, sel] of [['Pinsel', brush], ['Zauberstab', wand]]) {
+    const w = await cutAll(label, sel, true), wo = await cutAll(label, sel, false);
+    // one area can be bounded by more than one line, so the pieces are compared with the same cut without stub
+    expect(wo.bodies >= 2, `${label}: ohne Stummel nur ${wo.bodies} Stück, die Auswahl hat keine getrennten Bereiche`);
+    expect(w.bodies >= wo.bodies, `${label}: mit Stummel ${w.bodies} Stücke ausgeschnitten, ohne Stummel ${wo.bodies}`);
+  }
+  return out.join('; ');
 });
 
 await step('Lasso: Punkte um den Kopf, schließen', async () => {
@@ -935,7 +1050,8 @@ await step('Kontur: Zeichnung folgt der 3D-Ansicht, erster Punkt hält sie fest'
   expect(ang(vw(st4), await camW()) < 0.5, 'nach dem Lösen nicht wieder in Richtung der 3D-Ansicht');
   await page.click('#contourRestore'); await settle(); await page.waitForTimeout(400);
   const st5 = await api(() => window.__schnittwerk.contourState);
-  expect(!st5.following && JSON.stringify(st5.pts) === JSON.stringify(st2.pts) && ang(vw(st5), vw(st2)) < 1e-6, 'Kontur nicht mit ihrer Blickrichtung zurück');
+  // the frame comes back as stored: compared exactly (an angle from acos of a unit dot product is not exactly 0)
+  expect(!st5.following && JSON.stringify(st5.pts) === JSON.stringify(st2.pts) && JSON.stringify(st5.view) === JSON.stringify(st2.view), `Kontur nicht mit ihrer Blickrichtung zurück (folgt: ${st5.following}, Punkte gleich: ${JSON.stringify(st5.pts) === JSON.stringify(st2.pts)}, Abweichung ${ang(vw(st5), vw(st2)).toExponential(1)}°)`);
   expect(ang(await camW(), vw(st2)) < 1, '3D-Ansicht nicht auf die Blickrichtung der Kontur gedreht');
   // raster: points snap, Alt skips it
   await page.selectOption('#snap', '5'); await page.waitForTimeout(300);
@@ -1209,7 +1325,7 @@ await step('Explosion: nach dem Schnitt nur das neue Teil, Pfeil, Zusammen/Ausei
   await page.click('#explodeToggle'); await page.waitForTimeout(300);
   const tog = await api(() => window.__schnittwerk.meshPos);
   expect(tog.every((q) => q.every((v) => Math.abs(v) < 0.05)), 'Zusammen setzt nicht alles an den Platz');
-  expect((await api(() => window.__schnittwerk.arrows)).length === 0, 'Pfeil bleibt in der Zusammen-Ansicht');
+  expect((await api(() => window.__schnittwerk.arrows)).length <= 1, 'In der Zusammen-Ansicht hat mehr als das gewählte Teil einen Pfeil');
   await page.click('#explodeToggle'); await page.waitForTimeout(300);
   const back = await api(() => window.__schnittwerk.meshPos);
   expect(back.some((q) => q.some((v) => Math.abs(v) > 1)), 'Auseinander stellt die Teile nicht wieder her');
@@ -1290,7 +1406,7 @@ await step('Explosion: Griff immer da und bis in den Sitz zurück, alle Richtung
   await page.selectOption('#explodeMode', 'axis'); await page.waitForTimeout(400);
   await slider(6); const all = await api(() => window.__schnittwerk.arrows);
   await page.click('#explodeToggle'); await page.waitForTimeout(300);
-  expect((await api(() => window.__schnittwerk.arrows)).length === 0, 'Griff bleibt in der Zusammen-Ansicht');
+  expect((await api(() => window.__schnittwerk.arrows)).length <= 1, 'In der Zusammen-Ansicht hat mehr als das gewählte Teil einen Griff');
   await page.click('#explodeToggle'); await page.waitForTimeout(300);
   expect((await api(() => window.__schnittwerk.arrows)).length >= 1, 'nach Auseinander fehlt der Griff');
   return res.join(', ') + `; ${all.length} Griffe`;
@@ -1350,8 +1466,11 @@ await step('Explosion: mit Stummel genau entlang der Steckrichtung, auch schräg
     await page.waitForTimeout(500); await waitStatus(/Ausgewählt|angepasst/); await idle();
     await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
     expect((await nParts()) === 2, `Teile nach dem Schnitt: ${await nParts()}`);
+    // The directions follow the cut faces, which the worker finds in the background after the cut: wait for them
+    // within the project's limit for background work instead of reading them at once
+    await page.waitForFunction(() => window.__schnittwerk.pullDirs.some((d) => d), null, { timeout: 30000, polling: 100 }).catch(() => {});
     const dirs = await api(() => window.__schnittwerk.pullDirs), i = dirs.findIndex((d) => d), d = dirs[i];
-    expect(d, 'keine Richtung für das neue Teil');
+    expect(d, 'keine Richtung für das neue Teil (auch nach 30 s nicht)');
     const free = await api(([i, j, d]) => window.__schnittwerk.slideFree(i, j, d), [i, 1 - i, d]);
     expect(free, `${JSON.stringify(cfg)}: das Teil läuft beim Herausziehen entlang ${d.join(', ')} in die Wand`);
     res.push(`${Object.entries(cfg)[0].join(' ')}° ok`);
@@ -1380,6 +1499,95 @@ await step('Explosion: neuer Schnitt nach „Zusammen“ bewegt nur das neue Tei
   expect(Number(await page.$eval('#explode', (e) => e.value)) === 0, 'der Regler steht nicht mehr auf 0');
   shown.forEach((s, i) => { if (!(pulls[i] > 0)) expect(s && Math.hypot(...s) < 0.05, `Teil ${i} ist verschoben, obwohl es nicht neu ist: ${s}`); });
   return `${n1} -> ${n2} Teile, ${n2 - n1} neu bewegt, alle anderen an ihrem Platz`;
+});
+
+await step('Explosion: Griff zieht ein Teil entlang seiner eigenen Richtung, angehängte Teile gehen mit', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await click(await onModel(0.55));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await api(() => { for (let i = 0; i < window.__schnittwerk.pulls.length; i++) window.__schnittwerk.setPull(i, 0); });
+  await page.$eval('#explode', (e) => { e.value = '20'; e.dispatchEvent(new Event('input', { bubbles: true })); }); await page.waitForTimeout(500);
+  const dirs = await api(() => window.__schnittwerk.pullDirs), n = dirs.length;
+  let checked = 0, carried = 0;
+  for (let i = 0; i < n; i++) {
+    if (!dirs[i]) continue;
+    const before = await api(() => window.__schnittwerk.meshPos);
+    await api((i) => window.__schnittwerk.setPull(i, 10), i); await page.waitForTimeout(250);
+    const after = await api(() => window.__schnittwerk.meshPos);
+    const want = dirs[i].map((v) => v * 10), mv = (j) => after[j].map((v, k) => v - before[j][k]);
+    const own = mv(i);
+    expect(own.every((v, k) => Math.abs(v - want[k]) < 0.25), `Teil ${i} läuft nicht entlang seiner eigenen Richtung: ${own} statt ${want.map((v) => v.toFixed(1))}`);
+    for (let j = 0; j < n; j++) if (j !== i) { const d = mv(j); if (Math.hypot(...d) > 0.1) { expect(d.every((v, k) => Math.abs(v - want[k]) < 0.25), `Teil ${j} bewegt sich anders als Teil ${i}, an dem es hängt: ${d}`); carried++; } }
+    await api((i) => window.__schnittwerk.setPull(i, 0), i); await page.waitForTimeout(150);
+    checked++;
+  }
+  expect(checked >= 1, 'kein Teil mit Griffrichtung');
+  return `${n} Teile, ${checked} Griffe geprüft, ${carried} mitgenommene Teile`;
+});
+
+await step('Auswahl: Pfeil bei jedem Anwahlweg, auch bei „Zusammen“; Ziehen von dort bewegt nur das Teil mit seinen angehängten', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await click(await onModel(0.55));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  if (await page.isVisible('#recutDone')) { await page.click('#recutDone'); await page.waitForTimeout(400); }
+  await api(() => { for (let i = 0; i < window.__schnittwerk.pulls.length; i++) window.__schnittwerk.setPull(i, 0); });
+  await page.$eval('#explode', (e) => { e.value = '0'; e.dispatchEvent(new Event('input', { bubbles: true })); }); await page.waitForTimeout(400);
+  await page.click('#partLabels'); await page.waitForTimeout(500);
+  const dirs = await api(() => window.__schnittwerk.pullDirs), n = dirs.length;
+  const withDir = dirs.map((d, i) => (d ? i : -1)).filter((i) => i >= 0);
+  expect(withDir.length >= 1, 'kein Teil mit Richtung');
+  const arrowsOf = async () => (await api(() => window.__schnittwerk.arrows)).map((q) => q.i);
+  const labelAtPart = async (i) => (await api(() => window.__schnittwerk.labels)).find((l) => l.i === i);
+  const routes = {
+    Namensschild: async (i) => { const l = await labelAtPart(i); await page.mouse.click(l.x, l.y); },
+    Liste: async (i) => { await (await page.$$('#parts li.part .pname'))[i].click(); },
+  };
+  let checks = 0;
+  for (const tool of ['h', 'w']) {
+    await press(tool); await page.waitForTimeout(300);
+    for (const [name, pick] of Object.entries(routes)) for (const i of withDir) {
+      await page.keyboard.press('Escape'); await page.waitForTimeout(150); await page.keyboard.press('Escape'); await page.waitForTimeout(250);
+      expect((await arrowsOf()).length === 0, `Werkzeug ${tool}: Pfeil ohne Auswahl`);
+      await pick(i); await page.waitForTimeout(350);
+      expect((await arrowsOf()).includes(i), `Werkzeug ${tool}, ${name}: kein Pfeil am gewählten Teil ${i}`);
+      checks++;
+    }
+  }
+  // everything together: the slider shows no distance, a chosen part still has its handle
+  await press('h'); await page.waitForTimeout(300);
+  await page.$eval('#explode', (e) => { e.value = '12'; e.dispatchEvent(new Event('input', { bubbles: true })); }); await page.waitForTimeout(400);
+  await page.click('#explodeToggle'); await page.waitForTimeout(500);
+  expect(Number(await page.$eval('#explode', (e) => e.value)) === 0, 'bei „Zusammen“ zeigt der Regler noch einen Abstand');
+  const i0 = withDir[0];
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200); await page.keyboard.press('Escape'); await page.waitForTimeout(250);
+  await routes.Namensschild(i0); await page.waitForTimeout(350);
+  const ar = (await api(() => window.__schnittwerk.arrows)).find((q) => q.i === i0);
+  expect(!!ar, 'bei „Zusammen“ kein Pfeil am gewählten Teil');
+  const drag = async (from, d) => { await page.mouse.move(from[0], from[1]); await page.mouse.down(); await page.mouse.move(from[0] + ar.dx * d, from[1] + ar.dy * d, { steps: 8 }); await page.mouse.up(); await page.waitForTimeout(400); };
+  const before = await api(() => window.__schnittwerk.meshPos);
+  await drag([ar.x, ar.y], 50);
+  const after = await api(() => window.__schnittwerk.meshPos);
+  const mv = (j) => after[j].map((v, k) => v - before[j][k]), mine = mv(i0);
+  expect(Math.hypot(...mine) > 1, 'das Ziehen aus „Zusammen“ bewegt das Teil nicht');
+  let carried = 0;
+  for (let j = 0; j < n; j++) if (j !== i0) { const d = mv(j); if (Math.hypot(...d) > 0.05) { expect(d.every((v, k) => Math.abs(v - mine[k]) < 0.3), `Teil ${j} bewegt sich anders als das gezogene Teil ${i0}: ${d}`); carried++; } }
+  expect(Number(await page.$eval('#explode', (e) => e.value)) === 0 && (await page.textContent('#explodeToggle')).trim() === 'Zusammen', 'nach dem Ziehen ist der Knopf nicht „Zusammen“ oder der Regler nicht 0');
+  await page.click('#explodeToggle'); await page.waitForTimeout(500);
+  const home = await api(() => window.__schnittwerk.meshPos);
+  expect(home.every((q) => q.every((v) => Math.abs(v) < 0.05)), '„Zusammen“ bringt nicht alles an den Platz');
+  if ((await page.getAttribute('#partLabels', 'aria-pressed')) === 'true') await page.click('#partLabels');
+  return `${checks} Anwahlwege, ${n} Teile, beim Ziehen aus „Zusammen“ ${carried} Teil(e) mitgenommen`;
 });
 
 await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtungen', async () => {
@@ -1433,6 +1641,63 @@ await step('Explosion: Zusammen/Auseinander gleiten, Menü nur noch drei Richtun
   expect(Number(await page.$eval('#explode', (e) => e.value)) >= 3 && norm(await api(() => window.__schnittwerk.meshPos)) > 1, 'Auseinander aus Ruhestellung zieht nicht auseinander');
   await page.evaluate(() => { window.__noExplodeAnim = true; });
   return `Zwischenstand ${norm(mid).toFixed(1)} von ${norm(apart).toFixed(1)}`;
+});
+
+await step('Explosion: Teilenamen ein/aus, Klick wählt das Teil', async () => {
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  expect((await nParts()) === 2, 'Kopf nicht abgeschnitten');
+  await api(() => { const e = document.getElementById('explode'); e.value = 30; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(300);
+  expect((await page.getAttribute('#partLabels', 'aria-pressed')) === 'false', 'Namen sind anfangs an');
+  expect((await api(() => window.__schnittwerk.labels)).length === 0, 'Namen sichtbar, obwohl aus');
+  await page.click('#partLabels'); await page.waitForTimeout(300);
+  const L = await api(() => window.__schnittwerk.labels);
+  expect(L.length === 2 && L.every((l) => l.box), 'nicht beide Teile beschriftet: ' + JSON.stringify(L.map((l) => l.name)));
+  const [a, b] = L.map((l) => l.box);
+  expect(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h), 'Namen überdecken sich');
+  const names = await page.$$eval('#parts li .pn', (e) => e.map((x) => x.textContent));
+  expect(L.every((l) => l.name === names[l.i]), 'Name passt nicht zur Teileliste');
+  // a click on the label of the other part selects it
+  const sel0 = await api(() => window.__schnittwerk.selected), other = L.find((l) => l.i !== sel0);
+  await click([other.box.x + other.box.w / 2, other.box.y + other.box.h / 2]);
+  expect((await api(() => window.__schnittwerk.selected)) === other.i, 'Klick auf den Namen wählt das Teil nicht aus');
+  expect(await page.$eval(`#parts li:nth-child(${other.i + 1})`, (e) => e.classList.contains('sel')), 'Teil in der Liste nicht hervorgehoben');
+  expect(Number(await page.$eval('#explode', (e) => e.value)) === 30, 'Klick auf den Namen verändert die Explosion');
+  const ms = await api(() => window.__schnittwerk.labelLayoutTime());
+  await page.click('#partLabels'); await page.waitForTimeout(300);
+  expect((await api(() => window.__schnittwerk.labels)).length === 0, 'Namen bleiben nach dem Ausschalten');
+  return `${L.map((l) => l.name).join(', ')}, Layout ${ms.toFixed(2)} ms`;
+});
+
+await step('Auswahl: ohne Wahl kein Griff und keine Hervorhebung, Esc wählt ab', async () => {
+  await fresh(); await press('w');
+  const nArrows = async () => (await api(() => window.__schnittwerk.arrows)).length;
+  const nSel = async () => page.$$eval('#parts li.part.sel', (l) => l.length);
+  expect((await nArrows()) === 0 && (await nSel()) === 0, 'frisch geladen: Griff oder Hervorhebung ohne Auswahl');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 }); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  expect((await nSel()) >= 1, 'nach dem Schnitt ist das neue Teil nicht gewählt');
+  expect((await nArrows()) >= 1, 'nach dem Schnitt fehlt der Griff am neuen Teil');
+  await api(() => { for (let i = 0; i < window.__schnittwerk.pulls.length; i++) window.__schnittwerk.setPull(i, 0); }); await page.waitForTimeout(400);
+  // a chosen part that can leave in a direction has a handle even at distance 0 (the base has none)
+  const names = await page.$$('#parts li.part .pname'); let got = 0;
+  for (const nm of names) { await nm.click(); await page.waitForTimeout(300); if ((await nArrows()) >= 1) { got = 1; break; } }
+  expect(got === 1, 'kein gewähltes Teil bekommt einen Griff');
+  const parts0 = await page.$$eval('#parts li.part', (l) => l.length);
+  // the first Esc ends the still editable cut, the second takes the choice back
+  await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+  expect(await api(() => window.__schnittwerk.picked), 'das erste Esc darf die Wahl nicht aufheben (beendet den Schnitt)');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(400);
+  expect((await nSel()) === 0, 'Esc wählt nicht ab (Liste)');
+  expect((await nArrows()) === 0, 'Esc blendet den Griff nicht aus');
+  await page.keyboard.press('Delete'); await page.waitForTimeout(400);
+  expect((await page.$$eval('#parts li.part', (l) => l.length)) === parts0, 'Entf löscht ein Teil ohne Auswahl');
+  await page.$eval('#parts li.part .pname', (e) => e.click()); await page.waitForTimeout(400);
+  expect((await nSel()) === 1, 'Klick auf den Namen wählt nicht');
+  return `${parts0} Teile, Griffe nach Wahl ${await nArrows()}`;
 });
 
 await step('Plattenansicht: zu große Teile, Verschieben mit Strg', async () => {

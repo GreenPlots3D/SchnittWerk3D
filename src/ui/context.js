@@ -12,7 +12,12 @@ export let wasmBin = null;
 export const state = {
   parts: [], // {m, name, color, mesh}
   dowels: [], // {m, count, label}
-  selected: 0,
+  // The part the tools work on. It is always set, but only counts as chosen by the user once it was assigned after the
+  // model was loaded: until then nothing is highlighted and no pull handle shows (Esc takes the choice back).
+  _selected: 0,
+  picked: false,
+  get selected() { return this._selected; },
+  set selected(v) { this._selected = v; this.picked = true; },
   planePins: null, // user-placed connectors for the plane cut {key, pts}
   history: [],
   mode: 'plane',

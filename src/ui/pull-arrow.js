@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { $, state } from './context.js';
 import { camera, controls, renderer } from './scene.js';
-import { applyExplode, explodeTogether } from './view.js';
+import { applyExplode, explodeTogether, setExplodeTogether } from './view.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { setDownAt } from './pointer.js';
 
@@ -19,10 +19,11 @@ const mode = () => $('explodeMode').value;
 
 // Parts that show an arrow: the selected one and those pulled out by a cut, at most MAX_ARROWS
 function arrowParts() {
-  if (explodeTogether || mode() === 'plate' || state.parts.length < 2) return [];
+  if (mode() === 'plate' || state.parts.length < 2) return [];
   // The selected part and the last one dragged always have a handle (also at distance 0), plus parts pulled out
-  const sel = state.parts[state.selected], ok = (p) => p && p.mesh && !p.hidden && p._pullDir && state.parts.includes(p);
-  const list = [sel, lastDragged, ...state.parts.filter((p) => p.pull)].filter((p, i, a) => ok(p) && a.indexOf(p) === i);
+  const sel = state.picked ? state.parts[state.selected] : null, ok = (p) => p && p.mesh && !p.hidden && p._pullDir && state.parts.includes(p);
+  // Everything together: only a part the user chose has a handle (pulling it from there lets just that part leave)
+  const list = (explodeTogether ? [sel] : [sel, lastDragged, ...state.parts.filter((p) => p.pull)]).filter((p, i, a) => ok(p) && a.indexOf(p) === i);
   return list.slice(0, MAX_ARROWS);
 }
 const box = new THREE.Box3(), mid = new THREE.Vector3(), sz = new THREE.Vector3();
@@ -131,6 +132,8 @@ export function setupPullArrows() {
     if (e.target !== el || e.button !== 0 || state.working || !shapes.length) return;
     const i = arrowAt(e); if (i < 0) return;
     const s = shapes[i], c = s.anchor.clone(), pr = lineParam(e, c, s.u);
+    // Pulling from "together": only this part (with what is attached to it) leaves, everything else stays in place
+    if (explodeTogether) { for (const q of state.parts) q.pull = 0; $('explode').value = 0; setExplodeTogether(false); applyExplode(); }
     drag.part = s.p; drag.c = c; drag.u = s.u.clone(); drag.s0 = pr; drag.axial = pr === null; drag.y0 = e.clientY; drag.wpp = s.wpp; drag.pull0 = Math.max(s.p.pull || 0, -(s.p._pullUnit || 0) * Number($('explode').value));
     controls.enabled = false; setDownAt(null); el.setPointerCapture(e.pointerId); e.stopImmediatePropagation(); redraw();
   }, true);

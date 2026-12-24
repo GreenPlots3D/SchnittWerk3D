@@ -18,6 +18,8 @@ tests/LIESMICH.md
 tests/real-modelle.json
 tests/real-cases.mjs
 tests/real/
+tests/acceptance.mjs
+tests/ergebnisse/
 
 # Never in the repository: secrets, logs, local editor and system files
 .env

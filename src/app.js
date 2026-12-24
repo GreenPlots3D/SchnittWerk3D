@@ -39,6 +39,7 @@ import { setupSettings } from './ui/settings.js';
 import { setupHistory } from './ui/history.js';
 import { setupHandTool } from './ui/hand-tool.js';
 import { arrowScreens, setupPullArrows } from './ui/pull-arrow.js';
+import { partLabelLayoutTime, partLabelScreens, setupPartLabels } from './ui/part-labels.js';
 import { setupStubHandles, stubHandleScreens } from './ui/stub-handles.js';
 import { depthHandleScreens, setupContourDepth } from './ui/contour-depth.js';
 import { setupPrinter } from './ui/printer.js';
@@ -74,6 +75,7 @@ setupHistory();
 setupCutPlane();
 setupHandTool();
 setupPullArrows();
+setupPartLabels();
 setupStubHandles();
 setupContourDepth();
 setupPrinter();
@@ -103,8 +105,12 @@ setupLanguage();
 // For automated tests: world point -> screen coordinates
 window.__schnittwerk = {
   get arrows() { return arrowScreens(); },
+  get labels() { return partLabelScreens(); },
+  get selected() { return state.selected; },
+  labelLayoutTime: () => partLabelLayoutTime(),
   // Test helper: can part i be pulled out of part j straight along dir without running into it?
   async slideFree(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return r.straight.free === Infinity; },
+  get picked() { return state.picked; },
   get pullDirs() { return state.parts.map((p) => p._pullDir && p._pullDir.map((v) => +v.toFixed(3))); },
   get stubHandles() { return stubHandleScreens(); },
   get depthHandles() { return depthHandleScreens(); },
@@ -132,6 +138,10 @@ window.__schnittwerk = {
   get autoInfo() { return { n: asug.parts.length, parts: asug.parts.map((p) => ({ seed: p.seed, frac: +p.frac.toFixed(4), score: p.score, c: p.center.map((v) => +v.toFixed(1)) })), visible: !!(asug.mesh && asug.mesh.visible) }; },
   get loPos() { return cur().m.pos; },
   borderChain(n) { const p = state.parts[reg.partIdx], T = p && p.topo; if (!T || !reg.lab) return []; const L = reg.lab; const isB = (f) => L[f] && [0, 1, 2].some((k) => { const g = T.nbr[f * 3 + k]; return g >= 0 && !L[g]; }); let f0 = -1; for (let f = 0; f < T.nT; f++) if (isB(f)) { f0 = f; break; } if (f0 < 0) return []; const out = [f0], seen = new Set([f0]); let cur = f0; while (out.length < n) { let nx = -1; const q = [cur], d = new Map([[cur, 0]]); for (let i = 0; i < q.length && nx < 0; i++) { const x = q[i]; for (let k = 0; k < 3; k++) { const g = T.nbr[x * 3 + k]; if (g < 0 || d.has(g)) continue; d.set(g, d.get(x) + 1); if (d.get(g) > 6) continue; if (isB(g) && !seen.has(g) && d.get(g) >= 3) { nx = g; break; } q.push(g); } } if (nx < 0) break; out.push(nx); seen.add(nx); cur = nx; } const o = p.mesh.position; return out.map((f) => [T.cen[f * 3], T.cen[f * 3 + 1], T.cen[f * 3 + 2]]); },
+  // Test helper: area of paper-thin fins on a part (mm²)
+  async thinArea(i) { return (await workerCallSide({ job: 'thin', a: exportArrays(state.parts[i]) })).area; },
+  // Test helper: largest overlap between two parts (mm³, in one piece; slivers along a shared cut face are tiny), with the pair
+  async overlapMax() { const P = state.parts; let best = { v: 0, i: -1, j: -1, sum: 0 }; for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) { const r = await workerCallSide({ job: 'overlap', a: exportArrays(P[i]), b: exportArrays(P[j]) }); if (r.piece > best.v) best = { v: +r.piece.toFixed(4), i, j, sum: +r.v.toFixed(3) }; } return best; },
   get meshPos() { return state.parts.map((p) => p.mesh ? [p.mesh.position.x, p.mesh.position.y, p.mesh.position.z].map((v) => +v.toFixed(1)) : null); },
   // Test helper: point the camera from eye at target (world coordinates)
   view(target, eye) { camera.position.set(...eye); controls.target.set(...target); controls.update(); },
