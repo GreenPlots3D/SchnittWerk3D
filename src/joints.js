@@ -233,9 +233,15 @@ export function capPlugDir(cap, d0 = capPullDir(cap)) {
     if (l < 1e-12) return null; d = [v[0] / l, v[1] / l, v[2] / l];
   }
   const c = mul(d); if ((c[0] * d[0] + c[1] * d[1] + c[2] * d[2]) / wall > 0.04) return null; // walls are not parallel to one axis
-  // A wall set that only spans a plane (two parallel walls, one cylinder side) leaves the axis open: stay near the
-  // mould direction
-  const cs = d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2]; if (Math.abs(cs) < 0.5) return null;
+  // A wall set that only spans a plane (two parallel walls, one cylinder side) leaves the axis open: any direction in
+  // that plane fits, so the one nearest the mould direction is taken
+  const cs = d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2];
+  if (Math.abs(cs) < 0.5) {
+    const e = [d0[0] - cs * d[0], d0[1] - cs * d[1], d0[2] - cs * d[2]], le = Math.hypot(...e);
+    if (le < 1e-9) return null;
+    const u = e.map((x) => x / le), ce = mul(u);
+    return (ce[0] * u[0] + ce[1] * u[1] + ce[2] * u[2]) / wall > 0.04 ? null : d0.slice();
+  }
   return cs < 0 ? d.map((x) => -x) : d;
 }
 // Direction the part comes off its cut face: the plug axis when there is one, else the mould-style pull direction

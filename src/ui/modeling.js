@@ -111,7 +111,7 @@ function textOpts() {
 }
 export function textClick(idx, hit) {
   const p = state.parts[idx]; if (!p) return;
-  if (idx !== state.selected) { selectPart(idx); }
+  if (idx !== state.selected || !state.picked) { selectPart(idx); }
   const obj = hit.object; obj.updateMatrixWorld();
   const off = new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld);
   const P = hit.point.clone().sub(off);

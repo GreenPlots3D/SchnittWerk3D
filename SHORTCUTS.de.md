@@ -111,10 +111,10 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 ### Teile und Explosion (Taste H)
 
 - Klick wählt ein Teil, <kbd>Umschalt</kbd> + Klick nimmt weitere dazu oder wieder weg, <kbd>Strg</kbd> + <kbd>A</kbd> wählt alle.
-- Gewählte Teile ziehen verschiebt sie auf der Platte, <kbd>Entf</kbd> entfernt sie.
+- Gewählte Teile ziehen verschiebt sie auf der Platte, <kbd>Entf</kbd> entfernt sie. <kbd>Esc</kbd> hebt die Auswahl auf.
 - Umbenennen: Doppelklick auf den Namen in der Teileliste, <kbd>Enter</kbd> bestätigt, <kbd>Esc</kbd> bricht ab.
 - <kbd>Strg</kbd> + Ziehen verschiebt ein Teil von Hand, in jedem Werkzeug außer Teile und Verbinder. <kbd>Strg</kbd> + Doppelklick bringt es an den Platz zurück, ebenso der Pfeil in der Teileliste und „Alle zurück“.
-- Am runden Griff ziehst du ein einzelnes Teil heraus. Nach einem Schnitt bewegt sich nur das neue Teil. „Zusammen“ setzt alle Teile zum Vergleichen an ihren Platz, „Auseinander“ zieht sie wieder heraus.
+- Am runden Griff ziehst du ein einzelnes Teil heraus. Nach einem Schnitt bewegt sich nur das neue Teil. „Zusammen“ setzt alle Teile zum Vergleichen an ihren Platz, „Auseinander“ zieht sie wieder heraus. „Namen“ zeigt die Teilenamen neben dem Modell, ein Klick auf einen Namen wählt das Teil.
 
 ### Einfärben (Taste F)
 

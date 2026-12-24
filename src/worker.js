@@ -151,7 +151,7 @@ function cutJob(d) {
     say(tl('Schneide entlang der Trennlinie …'));
     const T = R.buildTopo({ numProp: 3, vertProperties: d.hi.pos, triVerts: d.hi.tri });
     const plan = { ...d.plan, T: d.plan.pos ? Object.assign({}, T, { pos: d.plan.pos }) : T };
-    res = R.executeRegionCut({ pos: d.hi.pos, tri: d.hi.tri }, T, plan, d.caps.map((c) => c.opt), conn);
+    res = R.executeRegionCut({ pos: d.hi.pos, tri: d.hi.tri }, T, plan, d.caps.map((c) => c.opt), conn, { cutBefore: d.cutBefore });
   } else if (kind === 'region') {
     say(tl('Übertrage die Auswahl auf das Original …'));
     // The working mesh serves as the body for wall checks; it only becomes a Manifold where a check needs it
@@ -167,7 +167,7 @@ function cutJob(d) {
       return d.caps[bi] ? d.caps[bi].opt : { type: 'flat' };
     });
     say(tl('Schneide das Original und baue Zapfen und Verbinder ein …'));
-    res = R.executeRegionCut(check, H, plan, opts, conn);
+    res = R.executeRegionCut(check, H, plan, opts, conn, { cutBefore: d.cutBefore });
   } else {
     say(tl('Lade das Original in voller Auflösung …'));
     body = fromArrays(d.hi);
@@ -546,6 +546,42 @@ function cropJob(d) {
 // is shifted step by step along the direction; if it overlaps the fixed part (intersection volume), it jams at
 // that point (undercut). If straight does not work, oblique directions up to 30° are tried. Computed on the
 // original, with the fixed part trimmed to the neighbourhood.
+// Test helper: volume of the overlap of two parts and of its largest piece
+function overlapJob(d) {
+  const a = fromArrays(d.a), b = fromArrays(d.b), x = a.intersect(b), v = x.volume();
+  // the largest connected piece tells a real overlap from slivers along a shared cut face
+  let piece = 0; for (const q of x.decompose()) { piece = Math.max(piece, q.volume()); q.delete(); }
+  a.delete(); b.delete(); x.delete();
+  postMessage({ type: 'done', v, piece });
+}
+// Test helper: area of faces that have an opposite face right on top of them (paper-thin fins)
+function thinJob(d) {
+  const P = d.a.pos, T = d.a.tri, n = T.length / 3, c = new Float64Array(n * 3), nr = new Float64Array(n * 3), ar = new Float64Array(n), cells = new Map(), h = 0.1;
+  for (let f = 0; f < n; f++) {
+    const [a, b, e] = [T[3 * f], T[3 * f + 1], T[3 * f + 2]].map((v) => [P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [e[0] - a[0], e[1] - a[1], e[2] - a[2]], x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...x) || 1;
+    for (let k = 0; k < 3; k++) { c[3 * f + k] = (a[k] + b[k] + e[k]) / 3; nr[3 * f + k] = x[k] / l; }
+    ar[f] = l / 2;
+    const key = [0, 1, 2].map((k) => Math.floor(c[3 * f + k] / h)).join();
+    let s = cells.get(key); if (!s) cells.set(key, (s = [])); s.push(f);
+  }
+  let area = 0;
+  for (let f = 0; f < n; f++) {
+    const g = [0, 1, 2].map((k) => Math.floor(c[3 * f + k] / h));
+    let hit = false;
+    for (let dx = -1; dx <= 1 && !hit; dx++) for (let dy = -1; dy <= 1 && !hit; dy++) for (let dz = -1; dz <= 1 && !hit; dz++) {
+      for (const j of cells.get([g[0] + dx, g[1] + dy, g[2] + dz].join()) || []) {
+        if (j === f) continue;
+        const dot = nr[3 * f] * nr[3 * j] + nr[3 * f + 1] * nr[3 * j + 1] + nr[3 * f + 2] * nr[3 * j + 2];
+        if (dot > -0.95) continue;
+        const dist = Math.abs((c[3 * j] - c[3 * f]) * nr[3 * f] + (c[3 * j + 1] - c[3 * f + 1]) * nr[3 * f + 1] + (c[3 * j + 2] - c[3 * f + 2]) * nr[3 * f + 2]);
+        if (dist < 0.01) { hit = true; break; }
+      }
+    }
+    if (hit) area += ar[f];
+  }
+  postMessage({ type: 'done', area });
+}
 function slideCheckJob(d) {
   say(tl('Steckprüfung: bereite die Teile vor …'));
   const mov = fromArrays(d.mov), fix = fromArrays(d.fix);
@@ -901,6 +937,8 @@ onmessage = async ({ data }) => {
     if (data.job === 'joint') { jwFree(); jointJob(data); return; }
     if (data.job === 'jointRemove') { jwFree(); jointRemoveJob(data); return; }
     if (data.job === 'slideCheck') { slideCheckJob(data); return; }
+    if (data.job === 'overlap') { overlapJob(data); return; }
+    if (data.job === 'thin') { thinJob(data); return; }
     if (data.job === 'crop') { cropJob(data); return; }
     if (data.job === 'export') { exportJob(data); return; }
     if (data.job === 'jointPrep') { jointPrepJob(data); return; }

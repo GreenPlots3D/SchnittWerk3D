@@ -111,10 +111,10 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 ### Parts and exploded view (key H)
 
 - A click selects a part, <kbd>Shift</kbd> + click adds or removes more, <kbd>Ctrl</kbd> + <kbd>A</kbd> selects all.
-- Dragging selected parts moves them on the plate, <kbd>Del</kbd> removes them.
+- Dragging selected parts moves them on the plate, <kbd>Del</kbd> removes them. <kbd>Esc</kbd> deselects.
 - Rename: double-click the name in the parts list, <kbd>Enter</kbd> confirms, <kbd>Esc</kbd> cancels.
 - <kbd>Ctrl</kbd> + drag moves a part by hand, in every tool except Parts and Connectors. <kbd>Ctrl</kbd> + double-click puts it back in place, as do the arrow in the parts list and "All back".
-- Pull a single part out at its round handle. After a cut only the new part moves out. "Together" puts all parts back in place for comparing, "Apart" moves them out again.
+- Pull a single part out at its round handle. After a cut only the new part moves out. "Together" puts all parts back in place for comparing, "Apart" moves them out again. "Names" shows the part names beside the model; a click on a name selects the part.
 
 ### Paint (key F)
 

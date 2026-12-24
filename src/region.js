@@ -2352,9 +2352,9 @@ function planeSplit(A, B, S, capPts, tol, body) {
   }
   const vol = stub.volume();
   if (vol < 1e-3) { stub.delete(); pocket.delete(); return null; }
-  const A2 = A.add(stub), B2 = B.subtract(pocket);
+  const A2 = A.add(stub), B2 = B.subtract(pocket), hold = stub.translate([0, 0, 0]);
   stub.delete(); pocket.delete();
-  return { A: A2, B: B2, vol };
+  return { A: A2, B: B2, vol, hold };
 }
 // Attach the support surface to the caps that have one; also moves the frame for connectors onto it
 function attachSupport(T0, plan, opts = {}) {
@@ -2474,7 +2474,14 @@ export function regionFaceArrays(plan) {
   if (selFaces.length < 4 || restFaces.length < 4) throw new Error(tl('Die Auswahl ist zu klein für einen Schnitt (nur {n} Dreiecke, nötig sind mindestens 4). Bitte ein größeres Stück auswählen.', { n: Math.min(selFaces.length, restFaces.length) }));
   return { a: faceArrays(T, selFaces, capA, plan.extra), b: faceArrays(T, restFaces, capB, plan.extra) };
 }
-export function executeRegionCut(body, T0, plan, capOpts, conn) {
+// Whether the body may hold pockets of earlier cuts (see keepWithinBody); a model that was never cut has none
+const HOLLOW = { check: true };
+export function executeRegionCut(body, T0, plan, capOpts, conn, opts = {}) {
+  const was = HOLLOW.check;
+  HOLLOW.check = opts.cutBefore !== false;
+  try { return regionCutRun(body, T0, plan, capOpts, conn); } finally { HOLLOW.check = was; }
+}
+function regionCutRun(body, T0, plan, capOpts, conn) {
   // Inserts are built from the line itself: no flush cut there
   // ... and no stub where it is switched off for the line
   const noFlush = (c, o) => !!(c.flush && o && (o.type === 'insert' || (c.flush.sunk && !(o.stub ?? c.flush.auto ?? true))));
@@ -2495,10 +2502,12 @@ export function executeRegionCut(body, T0, plan, capOpts, conn) {
   try {
     let A, B;
     try { A = manifoldFromMesh(ab.a); B = manifoldFromMesh(ab.b); } catch (e) { throw lineError(e); }
-    const ctx = { A, B, body: bodyM, T: plan.T, plan, capOpts, conn, notes: [], pinsTotal: 0, dowelProto: null, stubs: 0 };
+    const ctx = { A, B, body: bodyM, T: plan.T, plan, capOpts, conn, notes: [], pinsTotal: 0, dowelProto: null, stubs: 0, holds: [] };
     const all = plan.caps.map((c, i) => i);
     regionCapsFlush(ctx, all);
     regionCapsMain(ctx, all);
+    keepWithinBody(ctx, null);
+    looseBackToRest(ctx);
     const Bs = splitLoose(ctx.B), A2 = dropSlivers(ctx.A);
     // If the rest falls apart (e.g. a base only held by the cut-out region), every piece becomes its own part
     return { parts: [Bs[0], A2, ...Bs.slice(1)], dowel: ctx.dowelProto, pinsTotal: ctx.pinsTotal, notes: sortNotes(ctx.notes), stubs: ctx.stubs, restPieces: Bs.length };
@@ -2588,14 +2597,77 @@ function regionCapsFlush(ctx, idxs) {
     const cap = plan.caps[i];
     // a stub was asked for but its outline could not be formed: say so instead of leaving it out silently
     if (!cap.flush && cap.noStub && capOpts[i] && capOpts[i].type === 'flat' && capOpts[i].stub !== false) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) });
-    if (!cap.flush || (capOpts[i] && capOpts[i].type === 'insert')) continue;
+    if (!cap.flush || (capOpts[i] && capOpts[i].type === 'insert')) { ctx.unheld = true; continue; }
     const capPts = []; for (const t of cap.tris) for (const v of t) capPts.push(PV(v));
     const S = cap.flush, tol = capOpts[i] && capOpts[i].tol > 0 ? capOpts[i].tol : 0;
     const r = S.sunk ? planeSplit(ctx.A, ctx.B, S, capPts, tol, ctx.body) : flushSplit(ctx.A, ctx.B, S, capPts);
-    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; } else { cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
+    if (r) { ctx.A.delete(); ctx.B.delete(); ctx.A = r.A; ctx.B = r.B; if (r.hold) ctx.holds.push(r.hold); else ctx.unheld = true; } else { ctx.unheld = true; cap.flushFailed = true; if (S.sunk) ctx.notes.push({ ph: 0, i, s: S.steep ? tl('Trennlinie {i}: Die Linie steigt hier so steil an, dass ein Stummel neben der Linie durch die Oberfläche brechen würde, die Schnittfläche folgt der Linie. Abhilfe: Stummel per Neigung kippen oder die Linie flacher setzen.', { i: i + 1 }) : S.tooSmall ? (S.shift ? tl('Trennlinie {i}: Stummel so weit verschoben, dass kein Platz mehr bleibt, die Schnittfläche folgt der Linie. Bitte „Mittig ausrichten“.', { i: i + 1 }) : tl('Trennlinie {i}: Stummel wäre zu klein (Querschnitt unter 1 mm²), bitte Größe erhöhen, die Schnittfläche folgt der Linie.', { i: i + 1 })) : tl('Trennlinie {i}: Stummel ließ sich nicht bilden, die Schnittfläche folgt der Linie.', { i: i + 1 }) }); continue; }
     if (S.sunk) ctx.stubs++;
     if (S.sunk) ctx.notes.push({ ph: 0, i, s: tl('Trennlinie {i}: Stummel {d} mm unter der Linie', { i: i + 1, d: fmt1(S.depth) }) + (S.angle > 0 ? ', ' + tl('Wand {a}°', { a: fmt1(S.angle) }) : '') + ', ' + tl('Spiel {t} mm.', { t: tol.toLocaleString(locale) }) + (S.rectLimited ? ' ' + (S.rect.oval ? tl('Stummel verkleinert auf {w} × {h} mm: größer passt er hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) }) : tl('Rechteck verkleinert auf {w} × {h} mm: größer passt es hier nicht, ohne durch die Oberfläche zu brechen.', { w: fmt1(S.place.w), h: fmt1(S.place.h) })) : '') + (S.place && S.rect.oval && isCircle(S.place) ? ' ' + tl('Runder Stummel: das Teil kann sich in der Aufnahme drehen. Ein Oval (Breite ungleich Höhe) hält es in seiner Lage.') : '') + (S.shiftLimited ? ' ' + tl('Beim Verschieben begrenzt: weiter würde der Stummel durch die Oberfläche brechen.') : '') });
   }
+}
+// No part may hold material where the model was hollow before the cut. Cutting around a part that was cut out
+// earlier (an eye around its pupil) selects the walls of that part's pocket, and they reach below the cap that
+// closes the new line: the side closed with that cap then counts the pocket as solid, and the pocket is lost.
+// When a side holds material outside the body, the rest is first intersected with the body; the selected side is
+// then rebuilt from what the rest leaves of the body. Intersecting the selected side with the body directly would
+// keep paper-thin fins: the old pocket walls are part of its surface and lie exactly on the walls in the body.
+// Material outside the body can only appear at the caps, and the caps bound the selected side: everything is worked
+// out in a box around that side, so the large rest is never compared with the whole body. In a window the box also
+// stays clear of the window sides, which the parts and the body share.
+const HOLLOW_MIN = 1e-3; // mm³: smaller pieces outside the body are boolean noise along shared faces
+function keepWithinBody(ctx, win) {
+  if (!HOLLOW.check) return;
+  const body = rawM(ctx.body), ab = rawM(ctx.A).boundingBox();
+  let lo = ab.min.map((v) => v - 1), hi = ab.max.map((v) => v + 1);
+  if (win) { lo = lo.map((v, k) => Math.max(v, win.min[k] + 0.05)); hi = hi.map((v, k) => Math.min(v, win.max[k] - 0.05)); }
+  if (hi.some((v, k) => v <= lo[k])) return;
+  const box = W.Manifold.cube(hi.map((v, k) => v - lo[k]), false).translate(lo), bodyIn = body.intersect(box);
+  const outside = (side) => {
+    const mIn = rawM(ctx[side]).intersect(box), out = mIn.subtract(bodyIn);
+    mIn.delete();
+    const bad = out.decompose().reduce((n, q) => { const v = Math.abs(q.volume()); q.delete(); return n || v > HOLLOW_MIN; }, false);
+    out.delete(); return bad;
+  };
+  const badA = outside('A'), badB = outside('B');
+  if (badA || badB) {
+    // outside the box everything is kept as it is
+    const b = rawM(ctx.B).boundingBox(), bb = body.boundingBox(), lo2 = [0, 1, 2].map((k) => Math.min(b.min[k], bb.min[k], lo[k]) - 1), hi2 = [0, 1, 2].map((k) => Math.max(b.max[k], bb.max[k], hi[k]) + 1);
+    const big = W.Manifold.cube(hi2.map((v, k) => v - lo2[k]), false).translate(lo2), ring = big.subtract(box);
+    big.delete();
+    const replace = (side, next) => { const cur = ctx[side]; if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; } };
+    if (badB) { const keep = bodyIn.add(ring); replace('B', rawM(ctx.B).intersect(keep)); keep.delete(); }
+    // the selected side: the body inside the box minus the rest, intersected with the side itself so that its stub
+    // keeps the play to its pocket
+    const bIn = rawM(ctx.B).intersect(box), free = bodyIn.subtract(bIn), keep = free.add(ring);
+    bIn.delete(); free.delete(); ring.delete();
+    replace('A', rawM(ctx.A).intersect(keep)); keep.delete();
+    // slivers both sides still claim along their shared faces stay with the selected side
+    const aIn = rawM(ctx.A).intersect(box); replace('B', rawM(ctx.B).subtract(aIn)); aIn.delete();
+  }
+  box.delete(); bodyIn.delete();
+}
+// A cut with a stub takes out what the stub holds. A piece of the selected side that is not joined to any stub
+// (a fold of the surface inside the line that lies wholly above the cap) would come out loose; it stays with the
+// rest, which it was attached to along the cap
+function looseBackToRest(ctx) {
+  const holds = ctx.holds; ctx.holds = [];
+  try {
+    // only when every line of the cut has a stub: a piece of a line without one is held by nothing anyway
+    if (!holds.length || ctx.unheld) return;
+    const pcs = rawM(ctx.A).decompose();
+    if (pcs.length < 2) { pcs.forEach((q) => q.delete()); return; }
+    // in a window, a piece reaching the window sides may go on outside it
+    const win = ctx.A instanceof Loc ? ctx.A.win : null;
+    const atWin = (q) => { if (!win) return false; const b = q.boundingBox(); return [0, 1, 2].some((k) => b.min[k] <= win.min[k] + 1e-3 || b.max[k] >= win.max[k] - 1e-3); };
+    const held = (q) => atWin(q) || holds.some((h) => { const x = q.intersect(h), v = x.isEmpty() ? 0 : x.volume(); x.delete(); return v > HOLLOW_MIN; });
+    const keep = [], loose = [];
+    for (const q of pcs) (Math.abs(q.volume()) <= HOLLOW_MIN || held(q) ? keep : loose).push(q);
+    if (!loose.length || !keep.some((q) => Math.abs(q.volume()) > HOLLOW_MIN)) { pcs.forEach((q) => q.delete()); return; }
+    const nextA = W.Manifold.compose(keep), back = W.Manifold.compose(loose), nextB = rawM(ctx.B).add(back);
+    pcs.forEach((q) => q.delete()); back.delete();
+    for (const [side, next] of [['A', nextA], ['B', nextB]]) { const cur = ctx[side]; if (cur instanceof Loc) { cur.m.delete(); cur.m = next; } else { cur.delete(); ctx[side] = next; } }
+  } finally { holds.forEach((h) => h.delete()); }
 }
 // Inserts, pins and connectors of the given lines
 function regionCapsMain(ctx, idxs) {
@@ -2782,13 +2854,15 @@ function localRegionCut(body, plan, capOpts, conn, ab) {
       if (!mA || !mB) { if (mA) mA.delete(); if (mB) mB.delete(); throw new LocalMiss('empty near'); }
       const curBodyNow = curBody;
       const bodyL = new LazyLoc(() => { const cb = clipToBox(curBodyNow.pos, curBodyNow.tri, w.box, bodyArr); const m = mk(cb); if (!m) throw new LocalMiss('empty body'); return new Loc(m, inner, 0); });
-      const ctx = { A: new Loc(mA, inner, volA0 - mA.volume()), B: new Loc(mB, inner, volB0 - mB.volume()), body: bodyL, T, plan, capOpts, conn, notes, pinsTotal: 0, dowelProto: null, insPre, stubs: 0 };
+      const ctx = { A: new Loc(mA, inner, volA0 - mA.volume()), B: new Loc(mB, inner, volB0 - mB.volume()), body: bodyL, T, plan, capOpts, conn, notes, pinsTotal: 0, dowelProto: null, insPre, stubs: 0, holds: [] };
       try {
         regionCapsFlush(ctx, w.caps);
         regionCapsMain(ctx, w.caps);
+        keepWithinBody(ctx, inner);
+        looseBackToRest(ctx);
         stubs += ctx.stubs;
         piecesA.push({ clip: cA, mesh: ctx.A.m.getMesh() }); piecesB.push({ clip: cB, mesh: ctx.B.m.getMesh() });
-      } finally { ctx.A.delete(); ctx.B.delete(); bodyL.delete(); }
+      } finally { ctx.A.delete(); ctx.B.delete(); bodyL.delete(); ctx.holds.forEach((h) => h.delete()); }
       curA = { pos: cA.pos, tri: cA.outer }; curB = { pos: cB.pos, tri: cB.outer };
     }
     const A = stitch(curA.pos, curA.tri, piecesA), B = stitch(curB.pos, curB.tri, piecesB);

@@ -430,6 +430,8 @@ export default {
   "Abstand in mm": "Distance in mm",
   "Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)": "Put all parts moved by hand back in place (Ctrl+Z undoes it)",
   "Alle zurück": "All back",
+  "Namen": "Names",
+  "Namen der Teile in der Ansicht einblenden. Ein Klick auf einen Namen wählt das Teil aus.": "Show the part names in the view. Clicking a name selects the part.",
   "Modell und Teile": "Model and parts",
   "Bereich einklappen": "Collapse panel",
   "Modell": "Model",

@@ -22,6 +22,8 @@ import { stepBrush, updateBrushLabel } from './brush.js';
 import { renderRegionPanel } from './region-preview.js';
 import { footSync, helpRefresh, hintFirstTime } from './layout.js';
 import { tl } from '../i18n.js';
+import { pullArrowsSync } from './pull-arrow.js';
+import { partLabelsSync } from './part-labels.js';
 
 // The build plate tool and the build tool (primitives, booleans) share the transform gizmo and its mode.
 let xfView = 'plate';
@@ -222,7 +224,11 @@ export function setupModes() {
     if (e.key === 'Enter' && state.mode === 'region' && !$('regionStep2').hidden) $('regionCut').click();
     // Delete removes the selected part (not in the connector tool, not with an active selection/lasso)
     if ((e.key === 'Delete' || e.key === 'Backspace') && state.mode === 'hand') { e.preventDefault(); handDelete(); return; }
-    if (e.key === 'Escape' && state.mode === 'hand') { handSel.clear(); handSel.add(state.selected); handMark(); return; }
+    // Esc in the parts tool narrows several parts down to one, and a further Esc (or Esc in any other tool, once nothing
+    // else needs it) takes the choice back
+    if (e.key === 'Escape' && state.mode === 'hand' && handSel.size > 1) { const k = handSel.has(state.selected) ? state.selected : [...handSel].pop(); handSel.clear(); handSel.add(k); handMark(); return; }
+    if (e.key === 'Escape' && state.picked && state.parts.length > 1) { state.picked = false; handSel.clear(); handMark(); renderPartList(); pullArrowsSync(); partLabelsSync(); return; }
+    if (e.key === 'Delete' && !state.picked) return;
     if (e.key === 'Delete' && state.mode !== 'joint' && !(state.mode === 'region' && (reg.ops.length || reg.lasso.pts.length))) { e.preventDefault(); deletePart(state.selected); }
   });
   try { applyTheme(localStorage.getItem('schnittwerk-theme') || 'dark'); } catch { applyTheme('dark'); }
