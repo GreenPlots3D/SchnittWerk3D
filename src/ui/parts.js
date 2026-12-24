@@ -16,6 +16,7 @@ import { updatePlanePreview } from './cut-plane.js';
 import { clearSuggestions } from './suggest.js';
 import { refreshAll } from './modes.js';
 import { tl, tln, tlNum } from '../i18n.js';
+import { partLabelsSync } from './part-labels.js';
 
 export let partNo = 0;
 export let seamNo = 0; // last assigned seam number (engraving)
@@ -27,7 +28,7 @@ export function setModelParts(list, name) {
   // a new model: the connector tool must not keep the part numbers of the previous one
   joint.a = -1; joint.b = -1; joint.cap = null; joint.pins = []; joint.sel = -1;
   state.parts = list.map((x, i) => ({ m: toMeshPart(x.m), hi: hiToArrays(x.hi), name: tl('Teil {n}', { n: i + 1 }), color: PART_COLORS[i % PART_COLORS.length], mesh: null, fromImport: true, paint: x.paint || null }));
-  state.nextColor = list.length; state.dowels = []; state.selected = 0; state.history = []; state.redo = []; state.pts = [];
+  state.nextColor = list.length; state.dowels = []; state.selected = 0; state.picked = false; state.history = []; state.redo = []; state.pts = [];
   const bs = state.parts.map((p) => C.bbox(p.m));
   const mn = [0, 1, 2].map((k) => Math.min(...bs.map((x) => x.min[k]))), mx = [0, 1, 2].map((k) => Math.max(...bs.map((x) => x.max[k])));
   const b = { min: mn, max: mx, size: [0, 1, 2].map((k) => mx[k] - mn[k]) };
@@ -112,13 +113,13 @@ export function renderPartList() {
   state.parts.forEach((p, i) => {
     const b = C.bbox(p.m);
     const li = document.createElement('li');
-    li.className = 'part' + (i === state.selected || (state.mode === 'hand' && handSel.has(i)) ? ' sel' : '');
+    li.className = 'part' + ((state.picked && i === state.selected) || (state.mode === 'hand' && handSel.has(i)) ? ' sel' : '');
     const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = '#' + p.color.toString(16).padStart(6, '0');
     const est = partEstimate(p); tot.g += est.grams; tot.h += est.hours; tot.m += est.meters;
     const nm = document.createElement('button'); nm.className = 'pname'; { const t = document.createElement('span'); t.className = 'pn'; t.textContent = p.name; nm.append(t); } nm.title = tl('{name}: auswählen, Doppelklick zum Umbenennen', { name: p.name }); nm.onclick = (e) => {
       // Detect a double click via the click count: the first click rebuilds the list, so a dblclick event would
       // never arrive
-      if (e.detail < 2) { if (state.mode === 'hand') handPick(i, e.shiftKey); else if (i !== state.selected) selectPart(i); return; }
+      if (e.detail < 2) { if (state.mode === 'hand') handPick(i, e.shiftKey); else if (i !== state.selected || !state.picked) selectPart(i); return; }
       const nm = li.querySelector('.pname'); if (!nm) return;
       const inp = document.createElement('input'); inp.className = 'rename'; inp.value = p.name; nm.replaceWith(inp); li.classList.add('renaming'); inp.focus(); inp.select();
       let fin = false; const done = (ok) => { if (fin) return; fin = true; const v = inp.value.trim().slice(0, 40); if (ok && v && v !== p.name) { pushEdit(tl('Umbenennen')); p.name = v; } renderPartList(); };
@@ -169,6 +170,7 @@ export function renderPartList() {
     ul.append(li);
   });
   updateUndoButtons();
+  partLabelsSync();
   $('partCount').textContent = tln(state.parts.length, '1 Teil', '{n} Teile');
   $('partCount').title = '';
   const any = state.parts.length > 0;

@@ -98,7 +98,7 @@ export async function loadProject(f) {
     // From here on the project is taken over
     clearSuggestions(); clearRegion();
     state.parts = parts; state.dowels = dowels; state.history = []; state.redo = []; state.pts = []; state.planePins = null;
-    state.selected = Math.min(meta.selected || 0, parts.length - 1); state.nextColor = meta.nextColor || parts.length; setPartNo(meta.partNo || parts.length); setSeamNo(meta.seamNo || 0);
+    state.selected = Math.min(meta.selected || 0, parts.length - 1); state.picked = false; state.nextColor = meta.nextColor || parts.length; setPartNo(meta.partNo || parts.length); setSeamNo(meta.seamNo || 0);
     state.modelName = safeFileName(typeof meta.modelName === 'string' ? meta.modelName : f.name.replace(/\.[^.]+$/, '')); state.modelCenter = meta.modelCenter || [0, 0, 0]; state.modelDiag = meta.modelDiag || 100;
     setExplodeCache({ key: '', dirs: null });
     if (Array.isArray(meta.palette) && meta.palette.length >= 2 && meta.palette.every((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c))) { state.palette = meta.palette.slice(0, MAX_PALETTE); state.paintSlot = Math.min(meta.paintSlot ?? 1, state.palette.length - 1); savePalette(); }

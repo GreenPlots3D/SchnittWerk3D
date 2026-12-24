@@ -12,6 +12,7 @@ import { addPaintOverlay } from './paint.js';
 import { handMark } from './hand-tool.js';
 import { xfAdjust, xfm } from './transform.js';
 import { pullArrowsSync } from './pull-arrow.js';
+import { partLabelsSync } from './part-labels.js';
 import { pickRoot } from '../explode-tree.js';
 import { cur, partYaw, yawBox } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
@@ -62,10 +63,13 @@ export let explodeCache = { key: '', dirs: null };
 // otherwise like a mould; in axis mode a free face snaps to the nearest main axis.
 function pullOf(cap, mode, partner) {
   const d0 = J.capPullDir(cap), plug = J.capPlugDir(cap, d0);
-  if (plug) return plug;
+  const mark = (v, sure) => { if (v) v.sure = sure; return v; };
+  if (plug) return mark(plug, true);
   // the other side of the same seam sees the same stub from its socket
-  const p = partner && J.capPlugDir(partner); if (p) return p.map((x) => -x);
-  return mode === 'axis' ? snapToAxis(d0) : d0;
+  const p = partner && J.capPlugDir(partner); if (p) return mark(p.map((x) => -x), true);
+  if (mode !== 'axis') return mark(d0, false);
+  const r = snapToAxis(d0);
+  return mark(r, r !== d0);
 }
 // The cap of the same seam seen from the other part (nearest by centre)
 function partnerCap(i, s) {
@@ -109,10 +113,24 @@ function explodeDirs(mode) {
     const own = [], parent = new Array(n).fill(-1); dirs.own = own; dirs.parent = parent;
     const edges = [];
     state.parts.forEach((A, i) => { for (const s of seamsOf(i)) edges.push({ i, j: s.b, area: s.cap.area, n: () => pullOf(s.cap, mode, partnerCap(i, s)) }); });
-    edges.sort((a, b) => b.area - a.area);
+    // Choose the parent by seam size. A seam whose direction is only a guess does not outrank a clear one by size alone,
+    // and a part that continues straight along the way its neighbour came off (a stub tip reaching through that neighbour
+    // into the next part) hangs on that neighbour rather than on the part behind it.
+    for (const q of edges) { const v = q.n(); q.rank = q.area * (v && v.sure === false ? 0.4 : 1); }
+    edges.sort((a, b) => b.rank - a.rank);
+    const unit = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
     for (let left = n - 1; left > 0; left--) {
-      const e = edges.find((q) => placed[q.i] && !placed[q.j]); if (!e) break;
-      const d = e.n(); dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true; own[e.j] = d; parent[e.j] = e.i;
+      // a face whose direction cannot be worked out is left out
+      let e = null, d = null, best = 0;
+      for (const q of edges) {
+        if (!placed[q.i] || placed[q.j] || q.bad) continue;
+        const v = q.n(); if (!(v && v.every(Number.isFinite) && Math.hypot(...v) > 1e-6)) { q.bad = true; continue; }
+        const o = own[q.i], inline = o && unit(o).reduce((t, x, k) => t + x * unit(v)[k], 0) > 0.9;
+        const r = q.rank * (inline ? 2 : 1);
+        if (r > best) { best = r; e = q; d = v; }
+      }
+      if (!e) break;
+      dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true; own[e.j] = d; parent[e.j] = e.i;
     }
     const touched = placed;
     for (let i = 0; i < n; i++) if (!touched[i]) dirs[i] = [0, 0, 0];
@@ -259,7 +277,7 @@ export function applyExplode() {
   drawPlates(lay);
   const anyPull = state.parts.some((p) => p.pull);
   // The directions are needed at distance 0 too, so that the selected part keeps its handle (cached per layout)
-  const dirs = !lay && !explodeTogether && state.parts.length > 1 ? explodeDirs(mode) : null;
+  const dirs = !lay && state.parts.length > 1 ? explodeDirs(mode) : null;
   const moved = state.parts.some((p) => p.userOff || (lay && p.plateOff));
   // Everything already sits in place without "Together" (slider at 0, nothing pulled or moved): the button then pulls
   // the parts apart, so that it works right after opening a file
@@ -282,17 +300,21 @@ export function applyExplode() {
     const yaw = lay && lay.yaws ? lay.yaws[i] || 0 : 0;
     for (const o of [p.mesh, p.pick]) if (o) o.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
     if (lay) { p.mesh.position.set(...platePos(lay, i)); if (p.pick) p.pick.position.copy(p.mesh.position); return; }
-    const d = dirs ? dirs[i] : [0, 0, 0], u = explodeTogether ? [0, 0, 0] : p.userOff || [0, 0, 0];
+    // "Together" keeps every part in place; the directions are still worked out so that a chosen part has its handle
+    const d = dirs && !explodeTogether ? dirs[i] : [0, 0, 0], u = explodeTogether ? [0, 0, 0] : p.userOff || [0, 0, 0];
+    // Own pull (set after a cut, dragged at the arrow): extra distance along the part's own direction
+    // A negative pull pushes the part back towards its seat, but never past it
     // The pull follows the part's own step relative to its parent (the direction it is put in), not the sum of its
     // parents' steps, and the parts attached to it move along
     const ov = ownOf(i), ol = ov ? Math.hypot(...ov) : 0;
     p._pullDir = ol > 1e-9 ? ov.map((x) => x / ol) : null; p._pullUnit = ol;
-    const a = pullSum(i);
+    const a = explodeTogether ? [0, 0, 0] : pullSum(i);
     p.mesh.position.set(d[0] * gap + u[0] + a[0], d[1] * gap + u[1] + a[1], d[2] * gap + u[2] + a[2]);
     if (p.pick) p.pick.position.copy(p.mesh.position);
   });
   syncPlaceButtons();
   pullArrowsSync();
+  partLabelsSync();
   xfAdjust();
 }
 // "Back to place" buttons: visible only while parts are moved by hand in the current view
@@ -355,13 +377,14 @@ export function plateStatus() {
 export function setExplodeCache(v) { explodeCache = v; return v; }
 
 // Wire up event handlers and initial state; called once from app.js
+let explodeSaved = 0; // slider value before "together", restored by "apart"
 // Smooth move of the parts from the positions they had before a change to the ones applyExplode just set
 const glide = { id: 0 };
 function glideFrom(prev) {
   if (window.__noExplodeAnim || (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
   const to = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
   if (!prev.some((q, i) => q && to[i] && q.distanceToSquared(to[i]) > 1e-6)) return;
-  const t0 = performance.now(), D = 280, set = (f) => { state.parts.forEach((p, i) => { if (!p.mesh || !prev[i] || !to[i]) return; p.mesh.position.lerpVectors(prev[i], to[i], f); if (p.pick) p.pick.position.copy(p.mesh.position); }); pullArrowsSync(); xfAdjust(); };
+  const t0 = performance.now(), D = 280, set = (f) => { state.parts.forEach((p, i) => { if (!p.mesh || !prev[i] || !to[i]) return; p.mesh.position.lerpVectors(prev[i], to[i], f); if (p.pick) p.pick.position.copy(p.mesh.position); }); pullArrowsSync(); partLabelsSync(); xfAdjust(); };
   set(0);
   const step = () => {
     const x = Math.min(1, (performance.now() - t0) / D), f = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
@@ -377,12 +400,17 @@ export function setupView() {
   };
   $('explodeToggle').onclick = () => {
     const prev = state.parts.map((p) => (p.mesh ? p.mesh.position.clone() : null));
+    // Everything already in place at slider 0 (e.g. right after opening a file): the button pulls apart
     const assembled = !explodeTogether && Number($('explode').value) <= 0 && !state.parts.some((p) => p.pull || p.userOff);
     if (explodeTogether || assembled) {
       // "Apart" always starts from a clean state: earlier pulls belong to directions that may have changed since, and
       // a slider at zero would show nothing sensible
       for (const q of state.parts) q.pull = 0;
-      if (Number($('explode').value) < 1 && $('explodeMode').value !== 'plate') $('explode').value = Math.max(3, Math.round(Number($('explode').max) * 0.15));
+      const back = explodeSaved >= 1 ? explodeSaved : Math.max(3, Math.round(Number($('explode').max) * 0.15));
+      if ($('explodeMode').value !== 'plate') $('explode').value = back;
+    } else if ($('explodeMode').value !== 'plate') {
+      // while everything sits together the slider shows no distance that does not apply
+      explodeSaved = Number($('explode').value); $('explode').value = 0;
     }
     setExplodeTogether(assembled ? false : !explodeTogether); applyExplode(); updatePlanePreview(); glideFrom(prev);
   };

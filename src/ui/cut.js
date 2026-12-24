@@ -134,8 +134,9 @@ export function setupCut() {
     const plan = reg.plan, T = p.topo;
     // Without an original, exactly the displayed separation line is cut in the worker
     const line0 = lineOpts(), stubAt = plan.caps.map((c) => stubAtOf(c.flush)).filter(Boolean);
-    // a model that was never cut holds no pockets of earlier cuts: the check for them is skipped
-    const job = { kind: 'region', ...regionJobBase(p, T), cutBefore: state.parts.length > 1, caps: plan.caps.map((c, i) => ({ center: c.center, opt: opts[i] })), line: stubAt.length ? { ...line0, stubAt } : line0,
+    // a part as it was loaded (never cut) holds no pockets of earlier cuts: the check for them is skipped. Every part a
+    // cut makes, and every part opened from a project file, is checked
+    const job = { kind: 'region', ...regionJobBase(p, T), cutBefore: !p.fromImport, caps: plan.caps.map((c, i) => ({ center: c.center, opt: opts[i] })), line: stubAt.length ? { ...line0, stubAt } : line0,
       // (path tool: the worker splits the triangles along the strokes and plans the cut itself)
       plan: p.hi || reg.ops.some((o) => o.kind === 'lasso' && Array.isArray(o.straight)) ? null : { loops: plan.loops, caps: plan.caps, extra: plan.extra, lab: plan.lab, untangled: plan.untangled, pos: plan.T && plan.T !== T ? plan.T.pos : null } };
     // What an edit of this cut needs afterwards (the selection itself is cleared after the cut)

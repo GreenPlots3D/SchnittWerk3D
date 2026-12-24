@@ -35,6 +35,8 @@ All notable changes to Schnittwerk 3D are documented in this file.
 - Magic wand reach slider no longer jumps when moving away from "Auto"
 - Opening the connector tool after loading a new model no longer throws an error
 - Cutting around a part that was cut out earlier (an eye around its pupil, each with a stub) no longer fills the socket of the earlier part: each side of a cut is kept within the model body, and where both sides still claim the same material the selected side keeps it. Parts cut before this fix keep the filled socket and have to be cut again
+- Straight cut with a stub: a fold of the surface inside the line that no stub holds (e.g. an eyelid next to an eye) no longer comes out as a loose second body of the cut-out part; it stays with the rest
+- Exploded view: the pull handle also shows for a selected part while everything is shown together, and the distance slider reads 0 then; a pupil whose stub reaches through the eye into the head moves with the eye; a round stub in a narrow rim comes off along its axis instead of snapping to a main axis
 
 ### Changed (project)
 - Release workflow: started only by hand. Publishing a draft no longer starts a second build. A run stops at once with a clear message when the version already has a release, a draft or a tag
