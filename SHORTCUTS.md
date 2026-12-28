@@ -22,6 +22,7 @@ All keyboard shortcuts and mouse gestures of SchnittWerk 3D, plus the small tric
 | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open or close the settings |
 | <kbd>Del</kbd> | Remove the selected part. <kbd>Ctrl</kbd> + <kbd>Z</kbd> brings it back |
 | <kbd>Esc</kbd> | Discard the selection, lasso or path |
+| <kbd>Home</kbd> | Show the whole figure: zoom out to all parts, direction and selection stay |
 | <kbd>Enter</kbd> | Close the line (lasso, path), run the cut, apply connectors |
 | <kbd>F11</kbd> | Desktop app: full screen on and off. <kbd>Esc</kbd> leaves full screen, the header then shows "Exit full screen" and a close button |
 
@@ -90,6 +91,8 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 - Rotate the model in between to set points all the way round. Close with the first point or <kbd>Enter</kbd>.
 - Drag points, click on the line to insert one, <kbd>Alt</kbd> + click deletes, <kbd>Backspace</kbd> removes the last point.
 - **Trick:** on smooth areas without a crease, such as a neck, the path works better than the lasso.
+- **See-through** (<kbd>X</kbd>): the model turns glassy while you edit the path. Points are set and dragged on the surface at the line, through whatever lies in front. Points on the far side cannot be grabbed.
+- A path converted from the magic wand behaves like one set by hand; check it all the way round and move points where it does not fit.
 
 ### Points (key P)
 
@@ -115,6 +118,11 @@ While "Paint" is active, <kbd>W</kbd>, <kbd>B</kbd> and <kbd>L</kbd> are the sel
 - Rename: double-click the name in the parts list, <kbd>Enter</kbd> confirms, <kbd>Esc</kbd> cancels.
 - <kbd>Ctrl</kbd> + drag moves a part by hand, in every tool except Parts and Connectors. <kbd>Ctrl</kbd> + double-click puts it back in place, as do the arrow in the parts list and "All back".
 - Pull a single part out at its round handle. After a cut only the new part moves out. "Together" puts all parts back in place for comparing, "Apart" moves them out again. "Names" shows the part names beside the model; a click on a name selects the part.
+- Double-click the handle to switch the direction of that part: automatic, sideways, forwards, upwards, back to automatic. <kbd>Ctrl</kbd> + <kbd>Z</kbd> undoes it.
+
+### Reporting a problem
+
+- The button "Report a problem" in the header (also under Settings › About) opens a short report. "Copy to clipboard" puts it where you paste it, for example into a GitHub issue. Nothing is sent; no file names, paths or part names are in the text. The block "To reproduce" can be left out.
 
 ### Paint (key F)
 

@@ -22,6 +22,7 @@ Alle Tastenbefehle und Mausgriffe von SchnittWerk 3D und die kleinen Kniffe je W
 | <kbd>Strg</kbd> + <kbd>,</kbd> | Einstellungen öffnen und schließen |
 | <kbd>Entf</kbd> | Ausgewähltes Teil entfernen. <kbd>Strg</kbd> + <kbd>Z</kbd> holt es zurück |
 | <kbd>Esc</kbd> | Auswahl, Lasso oder Pfad verwerfen |
+| <kbd>Pos1</kbd> | Ganze Figur zeigen: zoomt auf alle Teile, Blickrichtung und Auswahl bleiben |
 | <kbd>Enter</kbd> | Linie schließen (Lasso, Pfad), Schnitt ausführen, Verbinder übernehmen |
 | <kbd>F11</kbd> | Desktop-App: Vollbild ein und aus. <kbd>Esc</kbd> beendet das Vollbild, in der Kopfleiste stehen dann „Vollbild beenden“ und ein Schließen-Knopf |
 
@@ -90,6 +91,8 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 - Zwischendurch das Modell drehen, um rundherum Punkte zu setzen. Schließen mit dem ersten Punkt oder <kbd>Enter</kbd>.
 - Punkte ziehen, auf die Linie klicken fügt einen ein, <kbd>Alt</kbd> + Klick löscht, <kbd>Rücktaste</kbd> nimmt den letzten Punkt zurück.
 - **Trick:** an glatten Stellen ohne Kehle, etwa einem Hals, ist der Pfad besser als das Lasso.
+- **Durchblick** (<kbd>X</kbd>): Das Modell wird beim Bearbeiten des Pfads glasig. Punkte werden auf der Fläche an der Linie gesetzt und gezogen, auch durch Teile davor hindurch. Punkte auf der abgewandten Seite lassen sich nicht greifen.
+- Ein vom Zauberstab umgewandelter Pfad verhält sich wie einer von Hand; rundherum prüfen und Punkte verschieben, wo er nicht passt.
 
 ### Punkte (Taste P)
 
@@ -115,6 +118,11 @@ Ist „Einfärben“ aktiv, gehören <kbd>W</kbd>, <kbd>B</kbd> und <kbd>L</kbd>
 - Umbenennen: Doppelklick auf den Namen in der Teileliste, <kbd>Enter</kbd> bestätigt, <kbd>Esc</kbd> bricht ab.
 - <kbd>Strg</kbd> + Ziehen verschiebt ein Teil von Hand, in jedem Werkzeug außer Teile und Verbinder. <kbd>Strg</kbd> + Doppelklick bringt es an den Platz zurück, ebenso der Pfeil in der Teileliste und „Alle zurück“.
 - Am runden Griff ziehst du ein einzelnes Teil heraus. Nach einem Schnitt bewegt sich nur das neue Teil. „Zusammen“ setzt alle Teile zum Vergleichen an ihren Platz, „Auseinander“ zieht sie wieder heraus. „Namen“ zeigt die Teilenamen neben dem Modell, ein Klick auf einen Namen wählt das Teil.
+- Doppelklick auf den Griff schaltet die Richtung dieses Teils um: automatisch, zur Seite, nach vorn, nach oben, zurück zu automatisch. <kbd>Strg</kbd> + <kbd>Z</kbd> nimmt es zurück.
+
+### Fehler melden
+
+- Der Knopf „Fehler melden“ in der Kopfleiste (auch unter Einstellungen › Über) öffnet einen kurzen Bericht. „In die Zwischenablage kopieren“ legt ihn dorthin, wo du ihn einfügst, zum Beispiel in ein GitHub-Issue. Es wird nichts gesendet; Dateinamen, Pfade und Teilenamen stehen nicht im Text. Der Block „Zum Nachstellen“ lässt sich weglassen.
 
 ### Einfärben (Taste F)
 

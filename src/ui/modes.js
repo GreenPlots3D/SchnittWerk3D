@@ -53,7 +53,7 @@ export function setMode(m) {
   $('paintBox').hidden = !painting;
   if (asug.mesh) renderAutoPanel();
   if (m === 'region') prefetchPartition();
-  $('wandOpts').hidden = tool !== 'wand'; $('lassoOpts').hidden = !lassoLike(tool); $('lassoFreeRow').hidden = tool !== 'lasso'; $('lassoHelpMagnet').hidden = tool !== 'lasso'; $('lassoHelpPath').hidden = tool !== 'path'; $('brushOpts').hidden = tool !== 'brush'; $('autoOpts').hidden = tool !== 'auto';
+  $('wandOpts').hidden = tool !== 'wand'; $('lassoOpts').hidden = !lassoLike(tool); $('lassoFreeRow').hidden = tool !== 'lasso'; $('pathGlassRow').hidden = tool !== 'path'; $('lassoHelpMagnet').hidden = tool !== 'lasso'; $('lassoHelpPath').hidden = tool !== 'path'; $('brushOpts').hidden = tool !== 'brush'; $('autoOpts').hidden = tool !== 'auto';
   $('snapRow').hidden = tool === 'auto' || lassoLike(tool);
   if (tool === 'brush') updateBrushLabel();
   // In brush mode the right mouse button rotates the view and the middle one pans it
@@ -227,7 +227,7 @@ export function setupModes() {
     // Esc in the parts tool narrows several parts down to one, and a further Esc (or Esc in any other tool, once nothing
     // else needs it) takes the choice back
     if (e.key === 'Escape' && state.mode === 'hand' && handSel.size > 1) { const k = handSel.has(state.selected) ? state.selected : [...handSel].pop(); handSel.clear(); handSel.add(k); handMark(); return; }
-    if (e.key === 'Escape' && state.picked && state.parts.length > 1) { state.picked = false; handSel.clear(); handMark(); renderPartList(); pullArrowsSync(); partLabelsSync(); return; }
+    if (e.key === 'Escape' && state.picked && state.parts.length > 1) { state.picked = false; state.fresh = false; handSel.clear(); handMark(); renderPartList(); pullArrowsSync(); partLabelsSync(); return; }
     if (e.key === 'Delete' && !state.picked) return;
     if (e.key === 'Delete' && state.mode !== 'joint' && !(state.mode === 'region' && (reg.ops.length || reg.lasso.pts.length))) { e.preventDefault(); deletePart(state.selected); }
   });

@@ -11,6 +11,8 @@ import { clearPreview, updatePlanePreview } from './cut-plane.js';
 import { prepInsideGrid, renderRegionPanel, renderRegionPreview, topoNormals } from './region-preview.js';
 import { updateHint } from './modes.js';
 import { tl } from '../i18n.js';
+import { facesCamera, glassHit } from './path-glass.js';
+import { pathGlassWanted } from './stub-ghost.js';
 import { activateNear, bandRegion, curveDelete, curveInsert, curveMeta, curveRespan, isCurve, otherAnchors } from './wand-path.js';
 
 // Place points on the model; between them the line snaps into the creases (shortest path, creases are cheap).
@@ -26,14 +28,18 @@ function screenOf(part, p) {
 function lassoPointAt(part, e) {
   let best = -1, bd = LASSO_PX;
   const curve = isCurve(reg.lasso);
-  reg.lasso.pts.forEach((q, i) => { if (curve && !q.anchor) return; const s = screenOf(part, q.p); const d = Math.hypot(s[0] - e.clientX, s[1] - e.clientY); if (d < bd) { bd = d; best = i; } });
+  const glass = pathGlassWanted(), T = glass ? topoOf(part) : null;
+  // see-through view: points on the far side cannot be grabbed
+  reg.lasso.pts.forEach((q, i) => { if (curve && !q.anchor) return; if (glass && !facesCamera(part, T, q.p, q.v)) return; const s = screenOf(part, q.p); const d = Math.hypot(s[0] - e.clientX, s[1] - e.clientY); if (d < bd) { bd = d; best = i; } });
   return best;
 }
 // Segment of the line drawn near the mouse (screen distance), or -1; used to insert a point between two others
 function lassoSegAt(part, T, e) {
   const L = reg.lasso; let best = -1, bd = LASSO_PX;
+  const glass = pathGlassWanted();
   L.segs.forEach((s, i) => {
     if (!s || s.length < 2) return;
+    if (glass) { const v = s[s.length >> 1]; if (!facesCamera(part, T, [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]], v)) return; }
     const step = Math.max(1, Math.floor(s.length / 64)), q = [];
     for (let k = 0; k < s.length; k += step) q.push(screenOf(part, [T.pos[s[k] * 3], T.pos[s[k] * 3 + 1], T.pos[s[k] * 3 + 2]]));
     const last = s[s.length - 1]; q.push(screenOf(part, [T.pos[last * 3], T.pos[last * 3 + 1], T.pos[last * 3 + 2]]));
@@ -52,7 +58,7 @@ function lassoSegCount() { const n = reg.lasso.pts.length; return reg.lasso.clos
 // through both points and the camera position at the time the newer of the two points was set or moved. Without
 // that (no camera stored, or looking along the stroke) the plane stands upright on the surface.
 let viewStamp = 0;
-function viewOf(part) { return { eye: part.mesh.worldToLocal(camera.position.clone()).toArray(), t: Date.now() + (++viewStamp % 1000) / 1000 }; }
+export function viewOf(part) { return { eye: part.mesh.worldToLocal(camera.position.clone()).toArray(), t: Date.now() + (++viewStamp % 1000) / 1000 }; }
 function strokePlane(T, qa, qb) {
   const q = (qa.t || 0) >= (qb.t || 0) ? qa : qb;
   if (q.eye) {
@@ -88,12 +94,14 @@ export function lassoRegion(part) {
   // Determine the area inside the line in the worker
   const loop = lassoLoop(), flip = L.flip, seq = ++lassoSeq, line = loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]);
   const pts = L.pts.map((q) => q.p.slice()), opKind = L.op, free = $('lassoFree').checked, straight = reg.tool === 'path' && L.nrm ? L.nrm.map((q) => q && q.slice()) : false, meta = curveMeta(L);
+  // the view each point was set from: a path made editable again later gets the same strokes
+  const eyes = L.pts.map((q) => (q.eye ? [...q.eye, q.t || 0] : null));
   updatePlanePreview();
-  if (meta && bandRegion(T, L, loop, pts, line, straight, meta)) return;
-  lassoFacesBg(part, T, loop, flip).then((faces) => {
+  if (meta && bandRegion(T, L, loop, pts, line, straight, meta, eyes)) return;
+  lassoFacesBg(part, T, loop, flip, () => seq !== lassoSeq).then((faces) => {
     if (seq !== lassoSeq || state.parts[reg.partIdx] !== part || reg.lasso !== L || !L.closed) return;
     if (!faces) { status(tl('Die Linie trennt nichts ab. Punkte rund um das Teil setzen, das ab soll.'), 'warn'); renderRegionPanel(); updatePlanePreview(); return; }
-    const op = { kind: 'lasso', faces, op: opKind, pts, line, flip, free, straight };
+    const op = { kind: 'lasso', faces, op: opKind, pts, line, flip, free, straight, eyes };
     if (meta) { op.meta = meta; op.src = L.src; }
     if (L.opRef >= 0 && reg.ops[L.opRef] && reg.ops[L.opRef].kind === 'lasso') reg.ops[L.opRef] = op;
     else { reg.ops.push(op); L.opRef = reg.ops.length - 1; }
@@ -101,13 +109,14 @@ export function lassoRegion(part) {
   });
 }
 let lassoSeq = 0;
-async function lassoFacesBg(part, T, loop, flip) {
+async function lassoFacesBg(part, T, loop, flip, stale = null) {
   if (getRegionWorker()) {
     try {
       for (let tries = 0; tries < 2; tries++) {
         const msg = { job: 'lassoRegion', key: T.uid, loop: Int32Array.from(loop), flip }, tr = [msg.loop.buffer];
         if (regionWorkerKey !== T.uid || tries) { const a = meshArrays(part.m); msg.lo = a; tr.push(a.pos.buffer, a.tri.buffer); }
-        const r = await regionWorkerCall(msg, tr);
+        const r = await regionWorkerCall(msg, tr, null, stale);
+        if (r.stale) return null;
         setRegionWorkerKey(T.uid);
         if (r.needTopo) continue;
         return r.faces ? Array.from(r.faces) : null;
@@ -165,7 +174,7 @@ export function lassoClick(idx, hit, e) {
   // Closed: insert a new point into the segment under the mouse, else into the nearest one
   let bi = onSeg, bd = onSeg >= 0 ? -1 : Infinity;
   if (bd > 0) L.segs.forEach((s, i) => { for (let k = 0; k < s.length; k += Math.max(1, s.length >> 5)) { const q = s[k]; const d = Math.hypot(T.pos[q * 3] - P[0], T.pos[q * 3 + 1] - P[1], T.pos[q * 3 + 2] - P[2]); if (d < bd) { bd = d; bi = i; } } });
-  if (isCurve(L)) { curveInsert(T, L, bi, P, v); lassoRegion(part); return; }
+  if (isCurve(L)) { curveInsert(T, L, bi, P, v, viewOf(part)); lassoRegion(part); return; }
   L.pts.splice(bi + 1, 0, { p: P, v, ...viewOf(part) });
   L.segs.splice(bi + 1, 0, null);
   lassoUpdateSegs(T, new Set([bi, bi + 1]));
@@ -201,7 +210,7 @@ export function lassoMove(e) {
   if (lassoDrag.raf) return;
   lassoDrag.raf = requestAnimationFrame(() => {
     lassoDrag.raf = 0;
-    const part = state.parts[reg.partIdx], hit = hitAt(lassoDrag.ev);
+    const part = state.parts[reg.partIdx], hit = pathGlassWanted() ? glassHit(lassoDrag.ev) : hitAt(lassoDrag.ev);
     if (!part || !hit || hit.object.userData.index !== reg.partIdx) return;
     const T = topoOf(part), L = reg.lasso, i = lassoDrag.i, n = L.pts.length;
     const P = hit.point.clone().sub(part.mesh.position).toArray();

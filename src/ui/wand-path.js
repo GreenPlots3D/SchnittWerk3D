@@ -1,13 +1,12 @@
 // Magic wand selection to path: every separation line of the current selection becomes a closed path of the path
-// tool. The line is smoothed first (strength set with a slider, sharp corners stay), then reduced to a few anchors
-// with a round curve between them. The anchors can be dragged, inserted and deleted like the points of a path.
-// Internally a path keeps the curve as many short straight strokes (anchors plus points between them that are not
-// shown), so selection, preview and cut follow it exactly the way they follow any path.
+// tool. The line is smoothed first (strength set with a slider, sharp corners stay), then reduced to points joined
+// by straight strokes, exactly like points set by hand: where the line bends, the points sit closer together. Every
+// point is shown and can be dragged, inserted and deleted; nothing hidden lies between them.
 import * as R from '../region.js';
 import { $, state, status } from './context.js';
 import { recomputeRegion, reg, setKeepRegion, topoOf } from './region-tool.js';
 import { pushEdit } from './history.js';
-import { lassoReset, lassoUpdateSegs } from './lasso.js';
+import { lassoReset, lassoUpdateSegs, viewOf } from './lasso.js';
 import { renderRegionPanel } from './region-preview.js';
 import { setTool } from './modes.js';
 import { updatePlanePreview } from './cut-plane.js';
@@ -17,14 +16,6 @@ import { tl, tln } from '../i18n.js';
 const F_ANCHOR = 1, F_SHARP = 2, F_HAND = 4;
 export const isCurve = (L) => !!(L && L.pts.length && L.pts[0].anchor !== undefined);
 
-// Smoothing settings from the slider (0..100, 50 = default) and the size of the line
-function smoothOpts(strength, perim, refLen) {
-  const s0 = Math.min(1.0, Math.max(1.5 * refLen, 0.02 * perim));
-  const sigma = (strength / 50) * s0;
-  return { sigma, maxDev: 0.8 * sigma + 0.5 * refLen, cornerDeg: 60, tol: Math.max(0.12 * s0, 0.4 * refLen) };
-}
-// Number of hidden points between two anchors: strokes of about 1.5 working mesh edges, at most 24 per stretch
-const subCount = (a, b, refLen) => Math.min(24, Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / (1.5 * refLen))));
 
 // Points of the curve between anchor j and the next one (anchors given as {p, v, sharp}), laid onto the surface
 function spanPoints(T, A, j, n) {
@@ -60,9 +51,9 @@ export function curveRespan(T, L, i) {
   return changed;
 }
 // A new anchor at P in the stroke s (clicked on the line); the stretch is split in two
-export function curveInsert(T, L, s, P, v) {
+export function curveInsert(T, L, s, P, v, view = null) {
   const { A, at } = anchorsOf(L); let j = 0; while (j + 1 < at.length && at[j + 1] <= s) j++;
-  A.splice(j + 1, 0, { p: P, v, anchor: true, hand: true });
+  A.splice(j + 1, 0, { p: P, v, anchor: true, hand: true, ...(view ? { eye: view.eye, t: view.t } : {}) });
   rebuild(T, L, A);
 }
 // Remove anchor i (index into the points) and join its two stretches
@@ -71,28 +62,26 @@ export function curveDelete(T, L, i) {
   A.splice(j, 1); rebuild(T, L, A); return true;
 }
 function rebuild(T, L, A) {
-  const n = A.map((a, j) => subCount(a.p, A[(j + 1) % A.length].p, T.refLen));
-  L.pts = expand(T, A, n); L.segs = []; lassoUpdateSegs(T);
+  L.pts = expand(T, A, A.map(() => 1)); L.segs = []; lassoUpdateSegs(T);
 }
 
 // The loop of vertices the strokes of a path run along
 function loopOf(L) { const out = []; for (const s of L.segs) if (s) for (let i = 0; i < s.length - 1; i++) out.push(s[i]); return out; }
 
 // Path from one separation line: smooth, choose anchors, expand into strokes. fixed: anchors set by hand (kept).
-function pathFromLine(T, P, strength, fixed = []) {
-  let perim = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; perim += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); }
-  const o = smoothOpts(strength, perim, T.refLen || 0.5);
-  const c = R.smoothContour(T, P, { ...o, fixed: fixed.map((q) => q.p) }); if (!c) return null;
-  const an = R.contourAnchors(c, o.tol);
+// view: the camera the conversion is made from; every point counts as set from there, like a click on it, so the
+// strokes are the same as those of a path set by hand from this view
+function pathFromLine(T, P, strength, fixed = [], view = null) {
+  const w = R.wandPathLine(T, P, strength, fixed.map((q) => q.p)); if (!w) return null;
+  const { c, an } = w;
   const fixedAt = new Map(c.fixed.map((di, k) => [di, fixed[k]]));
   const v0 = R.nearestVertex(T, c.dense[an.idx[0]]);
   let v = v0;
   const A = an.idx.map((di) => {
-    const h = fixedAt.get(di); if (h) return { p: h.p.slice(), v: h.v, sharp: !!h.sharp, hand: true };
-    const r = R.projectNear(T, c.dense[di], v); v = r.v; return { p: r.x, v: r.v, sharp: an.sharp.has(di) };
+    const h = fixedAt.get(di); if (h) return { p: h.p.slice(), v: h.v, sharp: !!h.sharp, hand: true, ...(h.eye ? { eye: h.eye, t: h.t } : {}) };
+    const r = R.projectNear(T, c.dense[di], v); v = r.v; return { p: r.x, v: r.v, sharp: an.sharp.has(di), ...(view ? { eye: view.eye, t: view.t } : {}) };
   });
-  const n = A.map((a, j) => subCount(a.p, A[(j + 1) % A.length].p, T.refLen));
-  return { L: { pts: expand(T, A, n), segs: [], closed: true, flip: false, op: 'add', opRef: -1 }, dev: c.dev };
+  return { L: { pts: expand(T, A, A.map(() => 1)), segs: [], closed: true, flip: false, op: 'add', opRef: -1 }, dev: c.dev };
 }
 // Faces on the default side of a closed path (the side the path tool takes without "swap side")
 function defaultFaces(T, loop) { return R.regionFromLoop(T, loop); }
@@ -100,7 +89,7 @@ function defaultFaces(T, loop) { return R.regionFromLoop(T, loop); }
 function opOf(T, L, faces, opKind, src) {
   const loop = loopOf(L);
   return { kind: 'lasso', faces, op: opKind, pts: L.pts.map((q) => q.p.slice()), line: loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]), flip: L.flip, free: false, straight: L.nrm.map((q) => q && q.slice()),
-    meta: L.pts.map((q) => (q.anchor ? F_ANCHOR : 0) | (q.sharp ? F_SHARP : 0) | (q.hand ? F_HAND : 0)), src, lv: loop };
+    meta: L.pts.map((q) => (q.anchor ? F_ANCHOR : 0) | (q.sharp ? F_SHARP : 0) | (q.hand ? F_HAND : 0)), src, lv: loop, eyes: L.pts.map((q) => (q.eye ? [...q.eye, q.t || 0] : null)) };
 }
 export const curveMeta = (L) => (isCurve(L) ? L.pts.map((q) => (q.anchor ? F_ANCHOR : 0) | (q.sharp ? F_SHARP : 0) | (q.hand ? F_HAND : 0)) : null);
 
@@ -120,9 +109,9 @@ function bandFaces(T, loop, sel, others) {
 }
 // A path of a band changed: its operation is updated here, and the band (carried by the first path of the group)
 // is found again between all its lines. Returns true when the path belongs to a band.
-export function bandRegion(T, L, loop, pts, line, straight, meta) {
+export function bandRegion(T, L, loop, pts, line, straight, meta, eyes) {
   const o = L.opRef >= 0 ? reg.ops[L.opRef] : null; if (!o || !(o.grp >= 0)) return false;
-  Object.assign(o, { pts, line, straight, meta, lv: loop });
+  Object.assign(o, { pts, line, straight, meta, lv: loop, eyes });
   const grp = reg.ops.filter((x) => x.kind === 'lasso' && x.grp === o.grp), head = grp.find((x) => x.op === 'add');
   if (!head) return true;
   const prev = new Uint8Array(T.nT); for (const f of head.faces) prev[f] = 1;
@@ -135,7 +124,7 @@ export function bandRegion(T, L, loop, pts, line, straight, meta) {
 // sides of the paths: one part bounded by several lines (a band) is the side of its first path minus the far
 // sides of the others; separate parts are added. The result is checked against the selection; if it does not
 // match (several bands at once), nothing is changed and the reason is reported.
-function buildPaths(T, lab, lines, strength, fixedPer = []) {
+function buildPaths(T, lab, lines, strength, fixedPer = [], view = null) {
   const area = (fs) => { let a = 0; for (const f of fs) a += T.area[f]; return a; };
   // parts of the selection (connected faces)
   const comp = new Int32Array(T.nT).fill(-1); let nc = 0;
@@ -152,7 +141,7 @@ function buildPaths(T, lab, lines, strength, fixedPer = []) {
     // the line touch itself, it is smoothed less
     let r = null;
     for (const s of strength > 0 ? [strength, strength / 2, 0] : [0]) {
-      r = pathFromLine(T, lines[k].P, s, fixedPer[k] || []); if (!r) break;
+      r = pathFromLine(T, lines[k].P, s, fixedPer[k] || [], view); if (!r) break;
       reg.lasso = r.L; lassoUpdateSegs(T);
       let ok = false; try { ok = !!R.splitAlongPaths(T, [{ pts: r.L.pts.map((q) => q.p), nrm: r.L.nrm }]); } catch (e) { ok = false; }
       if (ok) break;
@@ -219,7 +208,7 @@ export function convertToPath() {
   const wandOps = reg.ops.slice(), lasso0 = reg.lasso, tool0 = reg.tool;
   // the path tool's strokes are computed while the tool is "path"
   reg.tool = 'path';
-  const r = buildPaths(T, lab, lines, strength);
+  const r = buildPaths(T, lab, lines, strength, [], viewOf(part));
   reg.tool = tool0; reg.lasso = lasso0;
   if (r.err) { status(r.err, 'warn'); return false; }
   pushEdit(tl('In Pfad umwandeln'));
@@ -228,7 +217,7 @@ export function convertToPath() {
   reg.ops = r.ops;
   activate(T, reg.ops.length - 1);
   const nA = r.ops.reduce((s, o) => s + o.meta.filter((x) => x & F_ANCHOR).length, 0);
-  const msg = () => status(tln(r.ops.length, 'In 1 Pfad umgewandelt ({a} Punkte). Punkte ziehen, einfügen (Klick auf die Linie) oder löschen (Alt + Klick). Klick auf eine andere Linie bearbeitet diese.', 'In {n} Pfade umgewandelt ({a} Punkte). Punkte ziehen, einfügen (Klick auf die Linie) oder löschen (Alt + Klick). Klick auf eine andere Linie bearbeitet diese.', { a: nA }) + (r.nRaw ? ' ' + tl('Eine sehr kurze Linie um eine enge Stelle bleibt ungeglättet, sonst würde sie nichts mehr abtrennen.') : '') + (r.nLess ? ' ' + tl('An einer Stelle berührte sich die geglättete Linie selbst, dort wurde weniger geglättet.') : ''), 'ok');
+  const msg = () => status(tln(r.ops.length, 'In 1 Pfad umgewandelt ({a} Punkte). Die Umwandlung ist eine Vorlage: Prüfe die Linie rundherum und verschiebe Punkte, wo sie nicht passt. Punkte ziehen, einfügen (Klick auf die Linie) oder löschen (Alt + Klick). Klick auf eine andere Linie bearbeitet diese.', 'In {n} Pfade umgewandelt ({a} Punkte). Die Umwandlung ist eine Vorlage: Prüfe die Linien rundherum und verschiebe Punkte, wo sie nicht passen. Punkte ziehen, einfügen (Klick auf die Linie) oder löschen (Alt + Klick). Klick auf eine andere Linie bearbeitet diese.', { a: nA }) + (r.nRaw ? ' ' + tl('Eine sehr kurze Linie um eine enge Stelle bleibt ungeglättet, sonst würde sie nichts mehr abtrennen.') : '') + (r.nLess ? ' ' + tl('An einer Stelle berührte sich die geglättete Linie selbst, dort wurde weniger geglättet.') : ''), 'ok');
   Promise.resolve(recomputeRegion()).then(() => { if (reg.wandPath && reg.plan) msg(); });
   return true;
 }
@@ -236,7 +225,7 @@ export function convertToPath() {
 function activate(T, i) {
   const o = reg.ops[i]; if (!o || !o.meta) return;
   let v = R.nearestVertex(T, o.pts[0]);
-  const pts = o.pts.map((p, k) => { const r = R.projectNear(T, p, v); v = r.v; const m = o.meta[k]; return { p: p.slice(), v: r.v, anchor: !!(m & F_ANCHOR), sharp: !!(m & F_SHARP), hand: !!(m & F_HAND) }; });
+  const pts = o.pts.map((p, k) => { const r = R.projectNear(T, p, v); v = r.v; const m = o.meta[k], e = o.eyes && o.eyes[k]; return { p: p.slice(), v: r.v, anchor: !!(m & F_ANCHOR), sharp: !!(m & F_SHARP), hand: !!(m & F_HAND), ...(e ? { eye: e.slice(0, 3), t: e[3] } : {}) }; });
   reg.lasso = { pts, segs: [], closed: true, flip: o.flip, op: o.op, opRef: i, src: o.src };
   lassoUpdateSegs(T);
 }
@@ -271,11 +260,11 @@ export function resmooth() {
   const cur = reg.lasso.opRef >= 0 && isCurve(reg.lasso) ? reg.lasso : null;
   const fixedPer = wp.lines.map((_, k) => {
     const o = reg.ops.find((x) => x.meta && x.src === k); if (!o) return [];
-    if (cur && reg.ops[cur.opRef] === o) return cur.pts.filter((q) => q.anchor && q.hand).map((q) => ({ p: q.p.slice(), v: q.v, sharp: q.sharp }));
-    return o.pts.map((p, i) => ({ p, m: o.meta[i] })).filter((x) => x.m & F_HAND).map((x) => ({ p: x.p.slice(), v: R.nearestVertex(T, x.p), sharp: !!(x.m & F_SHARP) }));
+    if (cur && reg.ops[cur.opRef] === o) return cur.pts.filter((q) => q.anchor && q.hand).map((q) => ({ p: q.p.slice(), v: q.v, sharp: q.sharp, ...(q.eye ? { eye: q.eye, t: q.t } : {}) }));
+    return o.pts.map((p, i) => ({ p, m: o.meta[i], e: o.eyes && o.eyes[i] })).filter((x) => x.m & F_HAND).map((x) => ({ p: x.p.slice(), v: R.nearestVertex(T, x.p), sharp: !!(x.m & F_SHARP), ...(x.e ? { eye: x.e.slice(0, 3), t: x.e[3] } : {}) }));
   });
   const srcSel = wp.lab, lasso0 = reg.lasso, edited = cur ? cur.src : -1;
-  const r = buildPaths(T, srcSel, wp.lines, strength, fixedPer);
+  const r = buildPaths(T, srcSel, wp.lines, strength, fixedPer, viewOf(part));
   if (r.err) { reg.lasso = lasso0; status(r.err, 'warn'); return; }
   pushEdit(tl('Glättung'));
   reg.ops = r.ops;

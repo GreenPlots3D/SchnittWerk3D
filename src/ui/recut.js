@@ -38,6 +38,8 @@ export function recutShown() {
 export function recutEnd() {
   const a = rc.active; if (!a) return;
   clearTimeout(a.timer); rc.active = null;
+  // the pulled-out parts keep their handle at distance 0 only while the cut can still be edited
+  for (const q of state.parts) q.pulledOut = false;
   // the glassy rest belongs to "Edit cut": back to the normal view, so the next tool works on the solid model
   setStubGhost(false);
   renderRecut();

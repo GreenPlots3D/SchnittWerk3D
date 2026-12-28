@@ -10,7 +10,7 @@ import { contourToolPreviewAsync } from './contour.js';
 import { clearDepthHandles } from './contour-depth.js';
 import { renderSuggestionPreview } from './suggest.js';
 import { activeOverlay, renderRegionPreview } from './region-preview.js';
-import { recutGhost, setStubGhost } from './stub-ghost.js';
+import { pathGlassWanted, recutGhost, setStubGhost } from './stub-ghost.js';
 import { clearStubHandles } from './stub-handles.js';
 
 export function planeNormal() {
@@ -39,7 +39,7 @@ export function clearPreview() {
   if (activeOverlay) activeOverlay.mesh.visible = false;
   previewGroup.traverse((o) => { if (o.geometry && !o.userData.sharedGeometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   previewGroup.clear();
-  setStubGhost(false);
+  setStubGhost(pathGlassWanted());
   clearStubHandles();
   clearDepthHandles();
 }

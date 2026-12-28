@@ -3,28 +3,28 @@
 // The arrow is drawn on a transparent canvas over the 3D view in screen pixels, so it keeps its size at any zoom,
 // and picked by its distance on screen (the grab area is larger than what is drawn).
 import * as THREE from 'three';
-import { $, state } from './context.js';
+import { $, state, status } from './context.js';
+import { pushEdit } from './history.js';
+import { tl } from '../i18n.js';
 import { camera, controls, renderer } from './scene.js';
-import { applyExplode, explodeTogether, setExplodeTogether } from './view.js';
+import { applyExplode, DIR_NAMES, explodeCache, explodeTogether, setExplodeTogether } from './view.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { setDownAt } from './pointer.js';
 
-const MAX_ARROWS = 6;
 const LEN = 64, GRAB = 17; // pixels
 const shapes = []; // per arrow: part, anchor and direction on screen, direction in the world
 const drag = { part: null, c: null, u: null, s0: 0, pull0: 0, y0: 0, wpp: 1, axial: false };
 const ray = new THREE.Raycaster();
-let canvas = null, ctx = null, hover = -1, dirty = false, lastDragged = null;
+let canvas = null, ctx = null, hover = -1, dirty = false;
 const mode = () => $('explodeMode').value;
 
-// Parts that show an arrow: the selected one and those pulled out by a cut, at most MAX_ARROWS
+// Only the part the user chose has a handle, and choosing another part moves it there. Right after a cut the parts it
+// pulled out show theirs as well, until a part is chosen; they keep it when pushed back to their start position.
 function arrowParts() {
   if (mode() === 'plate' || state.parts.length < 2) return [];
-  // The selected part and the last one dragged always have a handle (also at distance 0), plus parts pulled out
   const sel = state.picked ? state.parts[state.selected] : null, ok = (p) => p && p.mesh && !p.hidden && p._pullDir && state.parts.includes(p);
-  // Everything together: only a part the user chose has a handle (pulling it from there lets just that part leave)
-  const list = (explodeTogether ? [sel] : [sel, lastDragged, ...state.parts.filter((p) => p.pull)]).filter((p, i, a) => ok(p) && a.indexOf(p) === i);
-  return list.slice(0, MAX_ARROWS);
+  const list = explodeTogether || !state.fresh ? [sel] : [sel, ...state.parts.filter((p) => p.pull || p.pulledOut)];
+  return list.filter((p, i, a) => ok(p) && a.indexOf(p) === i).slice(0, 6);
 }
 const box = new THREE.Box3(), mid = new THREE.Vector3(), sz = new THREE.Vector3();
 const halfAlong = (size, v) => 0.5 * (Math.abs(v.x) * size[0] + Math.abs(v.y) * size[1] + Math.abs(v.z) * size[2]);
@@ -119,6 +119,14 @@ export function arrowScreens() {
   const r = canvas.getBoundingClientRect();
   return shapes.map((s) => ({ i: state.parts.indexOf(s.p), x: r.left + s.A.x + s.d.x * LEN * 0.5, y: r.top + s.A.y + s.d.y * LEN * 0.5, dx: s.d.x, dy: s.d.y, pull: s.p.pull || 0 }));
 }
+let lastDown = null; // the last press on a handle, for the double click
+// Next direction for a part by hand. One step in the undo history, saved with the project.
+export function cycleDirection(p) {
+  pushEdit(tl('Richtung eines Teils'));
+  p.dirMode = ((p.dirMode || 0) + 1) % DIR_NAMES.length; p.pull = 0;
+  explodeCache.key = null; applyExplode(); updatePlanePreview(); pullArrowsSync();
+  status(tl('Richtung von {name}: {dir}. Doppelklick auf den Griff schaltet weiter.', { name: p.name, dir: tl(DIR_NAMES[p.dirMode]) }), 'info');
+}
 // Wire up event handlers; called once from app.js
 export function setupPullArrows() {
   const el = renderer.domElement;
@@ -131,6 +139,11 @@ export function setupPullArrows() {
   window.addEventListener('pointerdown', (e) => {
     if (e.target !== el || e.button !== 0 || state.working || !shapes.length) return;
     const i = arrowAt(e); if (i < 0) return;
+    // Double click on the handle: the next direction for this part (automatic, then along each axis of the model)
+    const now = performance.now(), last = lastDown; lastDown = { t: now, p: shapes[i].p, x: e.clientX, y: e.clientY };
+    if (!e.ctrlKey && last && last.p === shapes[i].p && now - last.t < (window.__dblClickMs || 500) && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 6) {
+      lastDown = null; cycleDirection(shapes[i].p); e.stopImmediatePropagation(); return;
+    }
     const s = shapes[i], c = s.anchor.clone(), pr = lineParam(e, c, s.u);
     // Pulling from "together": only this part (with what is attached to it) leaves, everything else stays in place
     if (explodeTogether) { for (const q of state.parts) q.pull = 0; $('explode').value = 0; setExplodeTogether(false); applyExplode(); }
@@ -144,10 +157,12 @@ export function setupPullArrows() {
       return;
     }
     el.style.cursor = 'grabbing';
+    if (lastDown && Math.hypot(e.clientX - lastDown.x, e.clientY - lastDown.y) > 6) lastDown = null; // a drag is no double click
     let d;
     if (drag.axial) d = (drag.y0 - e.clientY) * drag.wpp; // looking along the arrow: pointer up = further out
     else { const s = lineParam(e, drag.c, drag.u); if (s === null) return; d = s - drag.s0; }
-    drag.part.pull = Math.min((state.modelDiag || 100) * 0.8, Math.max(-(drag.part._pullUnit || 0) * Number($('explode').value), drag.pull0 + d)); lastDragged = drag.part; applyExplode(); updatePlanePreview();
+    drag.part.pull = Math.min((state.modelDiag || 100) * 0.8, Math.max(-(drag.part._pullUnit || 0) * Number($('explode').value), drag.pull0 + d)); if (drag.part.pull !== drag.pull0) lastDown = null; // a part that was pulled is no double click
+    applyExplode(); updatePlanePreview();
   }, true);
   const end = () => { if (!drag.part) return; drag.part = null; controls.enabled = true; el.style.cursor = ''; redraw(); };
   el.addEventListener('pointerup', end, true); el.addEventListener('pointercancel', end, true);

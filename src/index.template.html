@@ -61,6 +61,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, .filebtn:focus-
 button.ghost { background: transparent; border-color: transparent; }
 button.ghost:hover:not(:disabled) { background: var(--panel-2); border-color: var(--line); }
 button.icon { padding: 7px; }
+.reportbtn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex: none; }
+@media (max-width: 1360px) { .reportbtn .rlabel2 { display: none; } .reportbtn { padding: 7px; } }
+@media (max-width: 1000px) { .topbar .modelchip, .topbar .matsel > span { display: none; } .topbar .matsel select { max-width: 84px; } }
 button.primary { background: var(--cut); border-color: var(--cut); color: var(--cut-fg); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--cut); border-color: var(--cut); filter: brightness(1.08); }
 button.big { width: 100%; justify-content: center; padding: 11px 12px; font-size: 14px; }
@@ -219,6 +222,8 @@ body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox
 .hintcard { position: absolute; top: 12px; left: 0; right: 0; margin-inline: auto; width: fit-content; z-index: 3; display: flex; align-items: center; gap: 10px; max-width: min(640px, calc(100% - 24px)); background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; box-shadow: var(--shadow); font-size: 13px; }
 .hintcard .ico { color: var(--accent); flex: none; display: grid; }
 .hintcard .ico svg { width: 18px; height: 18px; }
+#zoomFit3d { position: absolute; top: 12px; right: max(12px, env(safe-area-inset-right, 0px)); z-index: 3; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 7px; box-shadow: var(--shadow); }
+#zoomFit3d svg { width: 18px; height: 18px; }
 .viewtools { position: absolute; right: 12px; bottom: 12px; right: max(12px, env(safe-area-inset-right, 0px)); display: flex; gap: 10px; align-items: center; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 12px; z-index: 2; color: var(--fg-soft); }
 .viewtools input { width: 84px; }
 #partLabels[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, var(--panel-2)); border-color: var(--accent); color: var(--fg); }
@@ -242,10 +247,20 @@ body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox
 #settingsDlg { width: min(980px, calc(100vw - 32px)); height: min(660px, calc(100vh - 48px)); padding: 0; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
 #settingsDlg[open] { display: grid; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr) 44px; }
 #settingsDlg::backdrop { background: rgba(0,0,0,.5); }
+#reportDlg { width: min(720px, calc(100vw - 32px)); padding: 0; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
+#reportDlg[open] { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
+#reportDlg::backdrop { background: rgba(0,0,0,.5); }
+.rep-head { display: flex; align-items: center; gap: 10px; padding: 0 12px 0 18px; height: 52px; border-bottom: 1px solid var(--line); flex: none; }
+.rep-head svg { width: 18px; height: 18px; }
+.rep-body { padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; }
+.rep-body .hint { margin: 0; }
+#reportText { width: 100%; box-sizing: border-box; height: 300px; min-height: 140px; resize: vertical; font: 12px/1.45 var(--font-mono); background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; user-select: text; }
+.rep-opts { display: flex; align-items: center; gap: 12px; }
+.rep-foot { display: flex; gap: 10px; justify-content: flex-end; padding: 10px 18px; border-top: 1px solid var(--line); flex: none; }
 .set-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 11px; padding: 0 12px 0 20px; border-bottom: 1px solid var(--line); }
 .set-head > svg { width: 19px; height: 19px; color: var(--accent); }
 .set-head b { font: 600 17px var(--font-head); }
-.set-head .spacer, .set-dh .spacer, .set-foot .spacer, .set-acts .spacer { flex: 1; }
+.set-head .spacer, .rep-head .spacer, .rep-opts .spacer, .set-dh .spacer, .set-foot .spacer, .set-acts .spacer { flex: 1; }
 .set-nav { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 70%, var(--bg)); overflow: auto; }
 .set-nav button { position: relative; justify-content: flex-start; gap: 11px; padding: 9px 11px; background: transparent; border-color: transparent; color: var(--fg-soft); font-size: 13.5px; }
 .set-nav button:hover:not(:disabled) { background: var(--panel-2); border-color: transparent; color: var(--fg); }
@@ -420,6 +435,7 @@ body.paint-mode #cutFine { display: none !important; }
     <symbol id="i-magnet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v8a6 6 0 0 0 12 0V4"/><path d="M10 4v8a2 2 0 0 0 4 0V4"/><path d="M6 8h4M14 8h4"/></symbol>
     <symbol id="i-pen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18c3-6 6 2 9-4s6-2 9-6"/><circle cx="3" cy="18" r="1.4"/><circle cx="21" cy="8" r="1.4"/></symbol>
     <symbol id="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
     <symbol id="i-save" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5"/><path d="M4 19h16"/></symbol>
     <symbol id="i-theme" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></symbol>
@@ -438,6 +454,7 @@ body.paint-mode #cutFine { display: none !important; }
     <symbol id="i-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 8h18M9 8v5h6V8M7 18h10"/></symbol>
     <symbol id="i-spool" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-import" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-report" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4 4v-4H5.5A1.5 1.5 0 0 1 4 14.5z"/><path d="M12 8v3.5M12 13.8v.2"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
   </defs>
 </svg>
@@ -463,6 +480,7 @@ body.paint-mode #cutFine { display: none !important; }
     <span class="spacer"></span>
     <span class="modelchip" id="modelInfo">–</span>
     <label class="matsel" title="Material: bestimmt die Toleranz aller Verbinder, Stummel und Einsätze. Werte unter „Materialliste und Toleranzen …“."><span>Material</span><select id="matTop" aria-label="Material"></select></label>
+    <button id="reportBtn" class="ghost reportbtn" title="Fehler melden: kopiert einen Text über den aktuellen Stand und den letzten Schnitt, den du selbst auf GitHub oder in eine Nachricht einfügst. Es wird nichts gesendet." aria-label="Fehler melden"><svg><use href="#i-report"/></svg><span class="rlabel2">Fehler melden</span></button>
     <button id="settingsBtn" class="ghost icon" title="Einstellungen (Strg+,): Drucker, Material und Passung, Import, Sprache und Darstellung" aria-label="Einstellungen"><svg><use href="#i-gear"/></svg></button>
     <div class="split">
       <button id="exportAll" class="primary" title="Alle Teile als STL speichern"><svg><use href="#i-save"/></svg>Alle Teile speichern</button>
@@ -549,6 +567,7 @@ body.paint-mode #cutFine { display: none !important; }
           <button id="wpBack" type="button" title="Zurück zur Zauberstab-Auswahl vor dem Umwandeln, zum Beispiel um noch eine Stelle hinzuzufügen. Von Hand geänderte Punkte gehen dabei verloren.">Zurück zur Auswahl</button>
         </div>
         <label class="inline" id="lassoFreeRow" title="Aus: Die Linie springt zwischen den Punkten in die nächste Kehle. An: Sie verläuft auf kürzestem Weg über die Oberfläche, genau wie gezeichnet."><input id="lassoFree" type="checkbox"> Nicht in Kehlen einrasten (frei zeichnen)</label>
+        <label class="inline" id="pathGlassRow" hidden title="Das Modell wird glasig, Linie und Punkte bleiben gut sichtbar. Punkte setzen und ziehen geht durch das Glas auf die Fläche an der Linie, nicht auf das, was davor liegt. Punkte auf der abgewandten Seite lassen sich nicht greifen."><input id="pathGlass" type="checkbox"> Durchblick: Modell glasig (Taste X)</label>
       </div>
       <div id="brushOpts" class="box" hidden>
         <label>Pinselgröße <span class="slider"><input id="brushSize" type="range" min="1" max="100" value="73"><span class="val" id="brushSizeVal">–</span></span></label>
@@ -908,6 +927,7 @@ body.paint-mode #cutFine { display: none !important; }
     <div class="pane">
       <div class="hintcard" id="hintCard"><span class="ico"><svg><use href="#i-info"/></svg></span><span id="hintText">Klicke auf das Teil, das abgetrennt werden soll.</span></div>
       <div id="viewport"></div>
+      <button type="button" id="zoomFit3d" class="ghost icon" aria-label="Ganze Figur zeigen" title="Ganze Figur zeigen (Pos1): zoomt heraus, die Blickrichtung bleibt, Auswahl und Werkzeug ändern sich nicht"><svg><use href="#i-fit"/></svg></button>
       <div class="emptycard" id="emptyCard"><span class="ico"><svg><use href="#i-cube"/></svg></span><b>Kein Modell geladen</b><p>STL, 3MF, STEP oder OBJ öffnen oder einfach ins Fenster ziehen.</p><div class="row"><button type="button" id="emptyOpen"><svg><use href="#i-open"/></svg>Modell öffnen …</button><button type="button" id="emptyDemo"><svg><use href="#i-cube"/></svg>Beispielfigur laden</button></div></div>
       <p id="status" role="status">Lade …</p>
       <dialog id="settingsDlg" aria-labelledby="settingsTitle">
@@ -991,9 +1011,25 @@ body.paint-mode #cutFine { display: none !important; }
               <li><b>occt-import-js</b> STEP-Import · LGPL-2.1</li>
               <li><b>IBM Plex Sans, IBM Plex Mono, Space Grotesk</b> Schriften · SIL Open Font License 1.1</li>
             </ul>
+            <div class="set-sec">Etwas funktioniert nicht?</div>
+            <p class="hint">Schnittwerk sendet nie etwas. Mit dem Knopf entsteht ein Text über den aktuellen Stand, den du selbst dort einfügst, wo du ihn melden willst.</p>
+            <button type="button" id="reportAbout" class="mini">Fehler melden …</button>
           </section>
         </div>
         <div class="set-foot"><span class="okdot"></span>Änderungen gelten sofort.<span class="spacer"></span><span><kbd>Strg</kbd> + <kbd>,</kbd> öffnet dieses Fenster</span></div>
+      </dialog>
+      <dialog id="reportDlg" aria-labelledby="reportTitle">
+        <div class="rep-head"><svg aria-hidden="true"><use href="#i-report"/></svg><b id="reportTitle">Fehler melden</b><span class="spacer"></span><button type="button" id="reportClose" class="ghost icon" aria-label="Schließen" title="Schließen (Esc)">✕</button></div>
+        <div class="rep-body">
+          <p class="hint">Schnittwerk sendet nichts, auch nicht von selbst. Der Text wird nur in die Zwischenablage kopiert, du fügst ihn selbst dort ein, wo du das Problem melden willst. Er enthält keine Dateinamen, Pfade oder Teilenamen und nicht das Modell selbst. Du kannst ihn hier ändern, bevor du ihn kopierst.</p>
+          <p class="hint" id="reportWhere"></p>
+          <label class="inline" id="reportWhatRow">Was sieht falsch aus?
+            <select id="reportWhat"><option value="">keine Angabe</option><option value="line">Der Schnitt liegt neben der gezeichneten Linie</option><option value="extra">Ein Stück ist zu viel oder fehlt</option><option value="rough">Kante oder Fläche ist zackig, wellig oder hat Löcher</option><option value="connector">Verbinder oder Einsatz passt nicht</option><option value="view">Anzeige, Ansicht oder Bedienung</option><option value="crash">Fehlermeldung, Absturz oder sehr langsam</option><option value="other">Etwas anderes</option></select></label>
+          <textarea id="reportText" spellcheck="false" aria-label="Text des Fehlerberichts"></textarea>
+          <div class="rep-opts"><label class="inline"><input id="reportData" type="checkbox" checked> Daten zum Nachstellen anhängen (Punkte der Linie, Pinselstrich, Einstellungen)</label><span class="spacer"></span><span class="info" id="reportLen"></span></div>
+          <p class="hint">Für eine kurze Nachricht (Instagram erlaubt nur etwa 1000 Zeichen) die Daten abwählen.</p>
+        </div>
+        <div class="rep-foot"><button type="button" id="reportCopy" class="primary">In die Zwischenablage kopieren</button><button type="button" id="reportClose2" class="mini">Schließen</button></div>
       </dialog>
       <div id="autosaveBar" hidden><span id="autosaveText"></span><button id="autosaveOpen" type="button">Öffnen</button><button id="autosaveDrop" type="button">Verwerfen</button></div>
       <div class="viewtools" title="Teile auseinanderziehen. Am runden Griff ziehst du ein einzelnes Teil heraus. Strg + Ziehen verschiebt ein Teil von Hand. Zurück an den Platz: Strg + Doppelklick auf das Teil, der Pfeil in der Teileliste oder „Alle zurück“."><span>Explosion</span><select id="explodeMode" aria-label="Richtung der Explosion"><option value="axis" selected>Automatisch (Steckrichtung)</option><option value="center">Von der Mitte weg</option><option value="plate">Auf der Druckplatte</option></select><input id="explode" type="range" min="0" max="100" step="1" value="0" aria-label="Abstand in mm"><span id="explodeVal" class="mono">0 mm</span><button id="explodeToggle" class="mini" disabled aria-pressed="false" title="Alle Teile an ihren Platz setzen und wieder auseinanderziehen, zum schnellen Vergleichen">Zusammen</button><button id="partLabels" class="mini" aria-pressed="false" title="Namen der Teile in der Ansicht einblenden. Ein Klick auf einen Namen wählt das Teil aus.">Namen</button><button id="placesReset" class="mini" disabled title="Alle von Hand verschobenen Teile wieder an ihren Platz legen (Strg+Z macht es rückgängig)"><svg style="width:13px;height:13px;vertical-align:-2px"><use href="#i-undo"/></svg> Alle zurück</button></div>

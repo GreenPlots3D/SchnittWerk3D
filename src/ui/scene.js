@@ -12,6 +12,20 @@ export const camera = new THREE.PerspectiveCamera(40, 1, 1, 20000);
 camera.up.set(0, 0, 1);
 export const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
+controls.minDistance = 0.1;
+// Clipping planes follow the zoom: the near plane stays a hundredth of the distance to the point looked at, so a
+// close look at a large model is not cut off (a fixed 1 mm cut the surface away), and the far plane keeps the
+// whole scene in view. Updated only when the distance changed noticeably, so the depth range stays steady.
+let clipCount = -1;
+function fitClipping() {
+  const d = camera.position.distanceTo(controls.target);
+  const near = Math.max(0.01, d / 100);
+  if (Math.abs(near - camera.near) <= camera.near * 0.02 && world.children.length === clipCount) return;
+  clipCount = world.children.length;
+  // the far plane reaches past the far side of everything in the world group
+  const box = new THREE.Box3().setFromObject(world), far = Math.max(2000, d * 30) + (box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length() * 2);
+  camera.near = near; camera.far = far; camera.updateProjectionMatrix();
+}
 scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1, -1.5, 2); scene.add(sun);
 const sun2 = new THREE.DirectionalLight(0xffffff, 0.5); sun2.position.set(-1, 1, -0.5); scene.add(sun2);
@@ -39,6 +53,7 @@ const statusEl = document.getElementById('status');
 if (statusEl) new MutationObserver(requestRender).observe(statusEl, { childList: true, characterData: true, subtree: true });
 renderer.setAnimationLoop(() => {
   if (controls.update()) requestRender();
+  fitClipping();
   const now = performance.now();
   const busy = document.body.classList.contains('is-busy') || document.body.classList.contains('working');
   if (!busy && now - lastActive > IDLE_AFTER_MS && now - lastFrame < IDLE_FRAME_MS) return;

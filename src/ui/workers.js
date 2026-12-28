@@ -92,9 +92,11 @@ function auxWorker(keep) {
   }
   return { call, cancel };
 }
-const side = auxWorker(false), checks = auxWorker(true), seamsW = auxWorker(false);
+const side = auxWorker(false), checks = auxWorker(true), seamsW = auxWorker(false), previewW = auxWorker(false);
 export const workerCallSide = side.call, cancelSideJobs = side.cancel;
 export const workerCallSeams = seamsW.call;
+// Exact preview of a selection on the original: its own worker, ended at once by the next edit
+export const workerCallPreview = previewW.call, cancelPreviewJobs = previewW.cancel;
 export const workerCallChecks = checks.call, cancelCheckJobs = checks.cancel;
 export function importInWorker(buf, ext, name) {
   if (!getWorker()) return null;

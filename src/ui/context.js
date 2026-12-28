@@ -16,8 +16,9 @@ export const state = {
   // model was loaded: until then nothing is highlighted and no pull handle shows (Esc takes the choice back).
   _selected: 0,
   picked: false,
+  fresh: false, // right after a cut: the parts it pulled out show their handle until another part is chosen
   get selected() { return this._selected; },
-  set selected(v) { this._selected = v; this.picked = true; },
+  set selected(v) { this._selected = v; this.picked = true; this.fresh = false; },
   planePins: null, // user-placed connectors for the plane cut {key, pts}
   history: [],
   mode: 'plane',
@@ -32,7 +33,10 @@ export let downloads = null;
 // Report internal errors of the geometry library (WebAssembly) in an understandable way
 const WASM_ERR = /table index|out of bounds|unreachable|memory access|Aborted\(|null function|function signature mismatch/i;
 function isWasmError(e) { return !!e && ((typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError) || e.wasm === true || WASM_ERR.test(e.message || String(e))); }
-function errText(e) {
+// Out of memory: the geometry library has a fixed memory limit (a very big model, many large cuts in a row)
+const MEM_ERR = /out of memory|memory (allocation|limit)|alloc|typed array length|Maximum memory/i;
+export function errText(e) {
+  if (e && (e.memory || MEM_ERR.test(e.message || ''))) return tl('Der Arbeitsspeicher reicht für diesen Schritt vermutlich nicht aus ({msg}). Das Modell ist unverändert. Bitte Teile als 3MF sichern, das Fenster neu laden (Strg+R) und den Schritt mit dem Teil noch einmal versuchen, bei sehr großen Modellen vorher in den Einstellungen „Vereinfachen“ verwenden.', { msg: e.raw || e.message || e });
   if (!isWasmError(e)) return e && e.message ? e.message : String(e);
   if (e.inWorker) return tl('Interner Rechenfehler bei der Berechnung im Hintergrund ({msg}). Das Modell ist unverändert, die Hintergrund-Berechnung wurde neu gestartet. Bitte den Schritt noch einmal versuchen, eventuell mit etwas anderer Auswahl.', { msg: e.raw || e.message });
   state.wasmBroken = true;
@@ -44,12 +48,23 @@ export function safeFileName(s, fallback = 'modell') {
   return String(s ?? '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || fallback;
 }
 export function reportError(e) { console.error(e); status(errText(e), 'error'); }
-export function workerError(data) { const e = new Error(data.msg); if (data.wasm) { e.wasm = true; e.inWorker = true; e.raw = data.msg; } return e; }
+export function workerError(data) { const e = new Error(data.msg); if (data.wasm) { e.wasm = true; e.inWorker = true; e.raw = data.msg; } if (data.memory) e.memory = true; return e; }
 
+// The last few status messages, for the error report (never sent anywhere)
+const recent = [];
+export function recentMessages() { return recent.slice(); }
 export function status(msg, kind = 'info') {
   const el = $('status');
   el.textContent = msg;
   el.dataset.kind = kind;
+  if (kind !== 'busy' && !(recent.length && recent[recent.length - 1].msg === msg)) { recent.push({ t: Date.now(), kind, msg: String(msg).slice(0, 600) }); if (recent.length > 6) recent.shift(); }
+  // after an error the way to the error report is right there
+  if (kind === 'error') {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'linkbtn'; b.dataset.report = '1'; b.textContent = tl('Fehlerbericht kopieren …');
+    b.title = tl('Kopiert einen Text über dieses Problem in die Zwischenablage. Es wird nichts gesendet.');
+    el.append(' ', b);
+  }
 }
 export function busy(msg, fn) {
   status(msg, 'busy');
