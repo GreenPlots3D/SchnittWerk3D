@@ -240,7 +240,9 @@ export function capPlugDir(cap, d0 = capPullDir(cap)) {
     const e = [d0[0] - cs * d[0], d0[1] - cs * d[1], d0[2] - cs * d[2]], le = Math.hypot(...e);
     if (le < 1e-9) return null;
     const u = e.map((x) => x / le), ce = mul(u);
-    return (ce[0] * u[0] + ce[1] * u[1] + ce[2] * u[2]) / wall > 0.04 ? null : d0.slice();
+    if ((ce[0] * u[0] + ce[1] * u[1] + ce[2] * u[2]) / wall > 0.04) return null;
+    // only part of a wall: not a firm axis, so the result is marked as loose
+    const loose = d0.slice(); loose.loose = true; return loose;
   }
   return cs < 0 ? d.map((x) => -x) : d;
 }

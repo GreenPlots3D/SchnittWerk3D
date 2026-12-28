@@ -2,6 +2,7 @@
 import Module from 'manifold-3d';
 import * as C from './core.js';
 import * as R from './region.js';
+import { measureCut } from './cutcheck.js';
 import * as J from './joints.js';
 import { zipSync, unzipSync } from 'three/addons/libs/fflate.module.js';
 import { zipTooLarge } from './ziplimit.js';
@@ -18,7 +19,8 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { tl, tlNum } from './i18n.js';
 
 let W = null;
-const say = (msg) => postMessage({ type: 'progress', msg });
+let quiet = false; // background preview: no status messages
+const say = (msg) => { if (!quiet) postMessage({ type: 'progress', msg }); };
 
 const fromArrays = (a) => new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: a.pos, triVerts: a.tri }));
 function toArrays(m) {
@@ -30,6 +32,22 @@ function toArrays(m) {
 
 // Transfer a selection from the working mesh to the original (magic wand, brush, lasso), for cutting and
 // colouring
+// Largest distance of (sampled) points of a loop on the original from the polyline of a line traced on the working mesh
+function loopOffTrace(M, loop, trace) {
+  const n = trace.length, step = Math.max(1, Math.floor(loop.length / 200)); let worst = 0;
+  for (let k = 0; k < loop.length; k += step) {
+    const v = loop[k], x = M.pos[v * 3], y = M.pos[v * 3 + 1], z = M.pos[v * 3 + 2]; let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      const a = trace[i], b = trace[(i + 1) % n], abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2], l2 = abx * abx + aby * aby + abz * abz || 1e-30;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * abx + (y - a[1]) * aby + (z - a[2]) * abz) / l2));
+      const d = Math.hypot(x - a[0] - abx * t, y - a[1] - aby * t, z - a[2] - abz * t); if (d < best) best = d;
+    }
+    if (best > worst) worst = best;
+  }
+  return worst;
+}
+let lineMode = null; // how the lines of the path tool were laid on the original in the last selection: exact or snapped
+let splitRough = 0, offTrace = 0; // offTrace: how far the exact lines lie from the lines traced on the working mesh (in its edge lengths) // strokes of the last exact split that had to follow triangle edges
 function fineLabels(d, split) {
   const T = R.buildTopo({ numProp: 3, vertProperties: d.lo.pos, triVerts: d.lo.tri });
   let H = R.buildTopo({ numProp: 3, vertProperties: d.hi.pos, triVerts: d.hi.tri });
@@ -37,16 +55,25 @@ function fineLabels(d, split) {
   // real edges and the cut follows it exactly
   const lassos0 = d.lassos || [], pathOps = lassos0.filter((L) => Array.isArray(L.straight));
   let pathLoops = null;
+  if (split) splitRough = 0;
   if (split && pathOps.length) {
     say(tl('Trenne die Dreiecke entlang des Pfads …'));
     try {
       const sp = R.splitAlongPaths(H, pathOps.map((L) => ({ pts: L.pts, nrm: L.straight })));
+      splitRough = (sp && sp.rough) || 0;
       // a line that had to follow triangle edges somewhere, or a split that left an open edge, is laid onto the
       // original the usual way instead
       if (sp && !sp.rough) {
         const H2 = R.buildTopo({ numProp: 3, vertProperties: sp.pos, triVerts: sp.tri });
         const open = (M) => { for (let i = 0; i < M.nT * 3; i++) if (M.nbr[i] < 0) return true; return false; };
-        if (!open(H2) || open(H)) { H = H2; pathLoops = new Map(pathOps.map((L, i) => [L, sp.loops[i]])); }
+        if (!open(H2) || open(H)) {
+          // the exact line must lie where the line traced on the working mesh lies: a stroke whose section took another
+          // branch of the surface would otherwise cut somewhere else
+          let worst = 0;
+          pathOps.forEach((L, i) => { const tr = L.line; if (tr && tr.length > 2) worst = Math.max(worst, loopOffTrace(H2, sp.loops[i], tr)); });
+          offTrace = worst / T.refLen;
+          if (worst <= 2.5 * T.refLen) { H = H2; pathLoops = new Map(pathOps.map((L, k) => [L, sp.loops[k]])); }
+        }
       }
     } catch (e) { pathLoops = null; }
   }
@@ -109,6 +136,7 @@ function fineLabels(d, split) {
     say(tl('Lege den Pinselrand im Original in die Kehle …'));
     const pre = R.fillHoles(H, hl, 0.05); hl = R.refineBoundary(H, pre, { band: Math.max(d.band || 0, d.brushBand || 0), follow: d.follow }); R.protectComponents(H, pre, hl);
   }
+  const traces = new Map(), laid = new Map(); // laid: the line of each path as it lies on the original
   for (const L of lassos) {
     const labS = new Uint8Array(T.nT); for (const f of L.faces) labS[f] = 1;
     const pref = R.transferLabels(T, labS, H);
@@ -123,12 +151,61 @@ function fineLabels(d, split) {
       else return fineLabels(d, false);
     }
     if (!fine) try { fine = R.lassoOnFine(H, L.pts, L.line, L.tube, pref, !!L.free, L.straight || false); } catch (e) { fine = null; }
+    // One line of a band does not divide the surface alone (the others border the same part): the side is then taken
+    // between all its lines, traced on the original, instead of falling back to the coarse triangles of the working mesh
+    if (fine && !fine.lab && L.grp >= 0 && Array.isArray(L.straight)) {
+      try {
+        const others = lassos.filter((x) => x !== L && x.grp === L.grp && Array.isArray(x.straight)).map((x) => { if (!traces.has(x)) traces.set(x, R.lassoOnFine(H, x.pts, x.line, x.tube, null, !!x.free, x.straight).loop); return traces.get(x); });
+        const lab = R.regionFromLoop(H, fine.loop, pref, others);
+        if (lab && R.labelOverlap(H, lab, pref) > 0.5) fine = { ...fine, lab };
+      } catch (e) { /* keep the coarse transfer */ }
+    }
+    if (Array.isArray(L.straight)) laid.set(L, pathLoops && pathLoops.has(L) ? pathLoops.get(L) : fine && fine.loop ? fine.loop : null);
     const src = fine && fine.lab ? fine.lab : pref;
     for (let f = 0; f < H.nT; f++) if (src[f]) hl[f] = L.op === 'sub' ? 0 : 1;
   }
   // Fill missed spots inside the selection and drop torn-off mini islands: no loose slivers
   hl = R.dropSpecks(H, R.fillHoles(H, hl, 0.05), 0.02);
-  return { T, H, hl };
+  lineMode = pathOps.length ? (pathLoops ? 'exact' : 'snapped') : null;
+  return { T, H, hl, laid, rough: splitRough, mode: lineMode };
+}
+
+// Preview of a path selection as the cut will make it: the same transfer to the original (fineLabels), then only the
+// coloured triangles and the lines are sent back. Runs in the background; a newer edit ends this worker.
+function hiPreviewJob(d) {
+  const t0 = performance.now(), keepMode = lineMode;
+  quiet = true;
+  let r;
+  try { r = fineLabels(d, true); } finally { quiet = false; lineMode = keepMode; }
+  const { H, hl, laid } = r;
+  const lines = (d.lassos || []).filter((L) => Array.isArray(L.straight)).map((L) => laid.get(L));
+  if (!lines.length || lines.some((l) => !l || l.length < 2)) { postMessage({ type: 'done', none: true, mode: r.mode }); return; }
+  const nV = H.pos.length / 3;
+  const vn = new Float32Array(nV * 3);
+  let nb = 0;
+  for (let f = 0; f < H.nT; f++) {
+    if (!hl[f]) continue;
+    nb++;
+    const a = H.area[f];
+    for (let k = 0; k < 3; k++) { const v = H.tri[f * 3 + k]; for (let j = 0; j < 3; j++) vn[v * 3 + j] += H.nrm[f * 3 + j] * a; }
+  }
+  const map = new Int32Array(nV).fill(-1), pos = new Float32Array(nb * 9), nrm = new Float32Array(nb * 9), idx = new Uint32Array(nb * 3);
+  let nu = 0, q = 0;
+  for (let f = 0; f < H.nT; f++) {
+    if (!hl[f]) continue;
+    for (let k = 0; k < 3; k++) {
+      const v = H.tri[f * 3 + k];
+      if (map[v] < 0) {
+        map[v] = nu; const l = Math.hypot(vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]) || 1;
+        for (let j = 0; j < 3; j++) { pos[nu * 3 + j] = H.pos[v * 3 + j]; nrm[nu * 3 + j] = vn[v * 3 + j] / l; }
+        nu++;
+      }
+      idx[q++] = map[v];
+    }
+  }
+  const pa = pos.slice(0, nu * 3), na = nrm.slice(0, nu * 3);
+  const ln = lines.map((l) => { const a = new Float32Array(l.length * 3); l.forEach((v, i) => { for (let j = 0; j < 3; j++) a[i * 3 + j] = H.pos[v * 3 + j]; }); return a; });
+  postMessage({ type: 'done', pos: pa, nrm: na, idx, lines: ln, rough: r.rough, mode: r.mode, tris: nb, ms: Math.round(performance.now() - t0) }, [pa.buffer, na.buffer, idx.buffer, ...ln.map((a) => a.buffer)]);
 }
 
 // Colouring: determine the selection on the original and return it as a mask
@@ -141,6 +218,7 @@ function paintJob(d) {
 // Cuts on the full-resolution original, so the window stays responsive
 let regionLo = null;
 function cutJob(d) {
+  let devLines = null; // the lines the cut edge is measured against (default: the drawn lines as sent)
   regionLo = null;
   const t0 = performance.now();
   const { kind, conn } = d;
@@ -156,11 +234,16 @@ function cutJob(d) {
     say(tl('Übertrage die Auswahl auf das Original …'));
     // The working mesh serves as the body for wall checks; it only becomes a Manifold where a check needs it
     const check = { pos: d.lo.pos, tri: d.lo.tri };
-    const { T: TL, H, hl } = fineLabels(d, true);
+    const { T: TL, H, hl, laid, mode } = fineLabels(d, true);
+    // Lines laid exactly on the original are what the cut edge has to follow; measured against the straight chords of
+    // the points they would be off wherever the stroke runs over a curved surface
+    if (mode === 'exact') devLines = (d.lassos || []).map((L) => { const lp = laid.get(L); if (!lp) return L; const pts = Array.from(lp, (v) => [H.pos[v * 3], H.pos[v * 3 + 1], H.pos[v * 3 + 2]]); return { ...L, pts, line: pts, straight: false }; });
     regionLo = { T: TL, check };
     // On the original the strokes are already painted with their round edge (brushOnFine); the triangle lists of
     // the strokes belong to the working mesh
-    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), brushes: null, preview: false });
+    // lines laid exactly on the original already run along the strokes: snapping the edge to the stroke planes again
+    // would only pull it off the line where strokes meet
+    const plan = R.planRegionCutSafe(H, hl, { ...(d.line || {}), ...(lineMode === 'exact' ? { exactLine: true } : {}), brushes: null, preview: false });
     const opts = plan.caps.map((hc) => {
       let bi = 0, bd = Infinity;
       d.caps.forEach((c, i) => { const dd = Math.hypot(c.center[0] - hc.center[0], c.center[1] - hc.center[1], c.center[2] - hc.center[2]); if (dd < bd) { bd = dd; bi = i; } });
@@ -229,7 +312,13 @@ function cutJob(d) {
   // Splitting returns one sample per dowel size
   const dowels = (res.dowelList || []).map((z) => { const a = toArrays(z.m); z.m.delete(); return { ...a, radius: z.radius, length: z.length, count: z.count }; });
   if (body) body.delete();
-  const info = { restPieces: res.restPieces || 1, pins: res.pins ? res.pins.length : res.pinsTotal || 0, requested: res.requested || 0, notes: res.notes || [], stubs: res.stubs || 0, cuts: res.cuts, missing: res.missing, dowelCount: res.dowelCount, clash: res.clash || 0, blocked: res.blocked || 0, ms: Math.round(performance.now() - t0) };
+  const info = { offTrace, lineMode: d.kind === 'region' && (d.lassos || []).some((L) => Array.isArray(L.straight)) ? lineMode : null, restPieces: res.restPieces || 1, pins: res.pins ? res.pins.length : res.pinsTotal || 0, requested: res.requested || 0, notes: res.notes || [], stubs: res.stubs || 0, cuts: res.cuts, missing: res.missing, dowelCount: res.dowelCount, clash: res.clash || 0, blocked: res.blocked || 0, ms: Math.round(performance.now() - t0) };
+  // How closely the cut edge follows the drawn lines (only where the edge is the lines alone: no stub, no insert)
+  let dev = null;
+  try {
+    if (d.kind === 'region' && (d.lassos || []).length && !(d.brushes || []).length && parts.length > 1 && (d.caps || []).every((c) => c.opt && c.opt.type === 'flat' && !c.opt.stub && !c.opt.conn) && !(d.line && d.line.stubAt)) dev = measureCut(parts.map((p) => p.hi), devLines || d.lassos);
+  } catch (e) { dev = null; }
+  info.dev = dev;
   const tr = [];
   for (const p of parts) { tr.push(p.hi.pos.buffer, p.hi.tri.buffer); if (p.lo) tr.push(p.lo.pos.buffer, p.lo.tri.buffer); if (p.paint) tr.push(p.paint.buffer); if (p.disp) tr.push(p.disp.pos.buffer, p.disp.normal.buffer, p.disp.tri.buffer); }
   if (dowel) tr.push(dowel.pos.buffer, dowel.tri.buffer);
@@ -548,11 +637,11 @@ function cropJob(d) {
 // original, with the fixed part trimmed to the neighbourhood.
 // Test helper: volume of the overlap of two parts and of its largest piece
 function overlapJob(d) {
-  const a = fromArrays(d.a), b = fromArrays(d.b), x = a.intersect(b), v = x.volume();
+  const a = fromArrays(d.a), b = fromArrays(d.b), x = d.sub ? a.subtract(b) : a.intersect(b), v = x.volume();
   // the largest connected piece tells a real overlap from slivers along a shared cut face
-  let piece = 0; for (const q of x.decompose()) { piece = Math.max(piece, q.volume()); q.delete(); }
+  let piece = 0, box = null; for (const q of x.decompose()) { const w = q.volume(); if (w > piece) { piece = w; box = q.boundingBox(); } q.delete(); }
   a.delete(); b.delete(); x.delete();
-  postMessage({ type: 'done', v, piece });
+  postMessage({ type: 'done', v, piece, box });
 }
 // Test helper: area of faces that have an opposite face right on top of them (paper-thin fins)
 function thinJob(d) {
@@ -932,6 +1021,7 @@ onmessage = async ({ data }) => {
     if (data.job === 'autoParts') { autoPartsJob(data); return; }
     if (data.job === 'suggest') { suggestJob(data); return; }
     if (data.job === 'paint') { paintJob(data); return; }
+    if (data.job === 'hiPreview') { hiPreviewJob(data); return; }
     if (data.job === 'cut') { jwFree(); cutJob(data); return; }
     if (data.job === 'chopPlan') { chopPlanJob(data); return; }
     if (data.job === 'joint') { jwFree(); jointJob(data); return; }
@@ -1000,6 +1090,7 @@ onmessage = async ({ data }) => {
     // Error in the geometry core (WebAssembly): the worker is no longer reliable and gets replaced
     const msg = e.message || String(e);
     const wasm = (typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError) || /table index|out of bounds|unreachable|memory access|Aborted/i.test(msg);
-    postMessage({ type: 'error', msg, wasm });
+    const memory = (typeof RangeError !== 'undefined' && e instanceof RangeError) || /memory|alloc|typed array length|Cannot read propert(y|ies) of (undefined|null)/i.test(msg);
+    postMessage({ type: 'error', msg, wasm: wasm || memory, memory });
   }
 };

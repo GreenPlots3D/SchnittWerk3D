@@ -14,6 +14,7 @@ import { lassoClick, lassoReset } from './lasso.js';
 import { capOpts, capPrevCache, capPrevKey, pathPreviewNote, prepInsideGrid, renderRegionPanel, topoNormals } from './region-preview.js';
 import { setTool } from './modes.js';
 import { recutChanged, rc } from './recut.js';
+import { stubFollowFields, whenStubDragEnds } from './stub-handles.js';
 import { tl, tln } from '../i18n.js';
 
 // Automatic part suggestions, see runAutoParts
@@ -60,10 +61,14 @@ export function getRegionWorker() {
   } catch (e) { console.warn('Zauberstab-Worker nicht verfügbar', e); regionWorker = false; }
   return regionWorker;
 }
-export function regionWorkerCall(msg, transfer = [], onProgress = null) {
+// stale: asked just before the job starts; a job that is out of date by then (a newer click, edit or undo step
+// asked for another one) is not sent and resolves with { stale: true }, so a series of quick changes does not
+// queue up one long computation each
+export function regionWorkerCall(msg, transfer = [], onProgress = null, stale = null) {
   const w = getRegionWorker();
   if (!w) return Promise.reject(new Error(tl('kein Worker')));
   const run = () => new Promise((resolve, reject) => {
+    if (stale && stale()) { resolve({ type: 'done', stale: true }); return; }
     w.onmessage = ({ data }) => {
       if (data.type === 'done') resolve(data);
       else if (data.type === 'progress') { if (onProgress) onProgress(data.msg); }
@@ -320,7 +325,7 @@ function setCutKind(k) {
   $('cutFace').value = k; syncCutKind();
   reg.capTypes = []; reg.capStub = [];
   // "plane" changes the separation plan itself; between "line" and "insert" only the line types change
-  if ((k === 'plane' || was === 'plane') && (reg.ops.length || reg.seeds.length)) recomputeRegion();
+  if ((k === 'plane' || was === 'plane') && (reg.ops.length || reg.seeds.length)) { $('capList').textContent = ''; recomputeRegion(); } // the old card (stub, warnings) must not stay while the new line plan is worked out
   else if (reg.plan) { reg.capTypes = initCapTypes(reg.plan.caps); renderRegionPanel(); updatePlanePreview(); }
 }
 // Face settings of the cut kind "plane" (straight face with optional stub)
@@ -409,14 +414,15 @@ function brushBand(T) {
   const rs = reg.ops.filter((o) => o.kind === 'brush' && o.r).map((o) => o.r);
   return Math.max(T.refLen * 2.5, rs.length ? Math.max(...rs) * 0.5 : 0);
 }
-export async function regionPlanBg(part, T, sel, sub, popt) {
+export async function regionPlanBg(part, T, sel, sub, popt, stale = null) {
   if (getRegionWorker()) {
     try {
       for (let tries = 0; tries < 2; tries++) {
         const msg = { job: 'regionPlan', key: T.uid, sel: Uint8Array.from(sel), sub: sub ? Uint8Array.from(sub) : null, opt: popt }, tr = [msg.sel.buffer];
         if (sub) tr.push(msg.sub.buffer);
         if (regionWorkerKey !== T.uid || tries) { const a = meshArrays(part.m); msg.lo = a; tr.push(a.pos.buffer, a.tri.buffer); }
-        const r = await regionWorkerCall(msg, tr);
+        const r = await regionWorkerCall(msg, tr, null, stale);
+        if (r.stale) return null;
         regionWorkerKey = T.uid;
         if (r.needTopo) continue;
         const plan = r.plan; plan.T = plan.pos ? Object.assign({}, T, { pos: plan.pos }) : T; delete plan.pos;
@@ -431,27 +437,42 @@ export function wandOpsKey(T) { return (T ? T.uid || 0 : 0) + '|' + JSON.stringi
 let regionSeq = 0;
 export const OPEN_R = 1.5; // remove spikes narrower than about 3 edge lengths of the working mesh
 // Only the stub settings changed: the worker keeps the last plan and works out just the stub again (about a
-// second instead of the whole selection); anything else falls back to the full computation
-let restubbing = false;
+// second instead of the whole selection); anything else falls back to the full computation. The shown stub has
+// already taken over the new size (see stub-handles.js). Changes made while a stub is being worked out are
+// gathered: only the newest settings are worked out next, never one after the other.
+let restubbing = false, restubAgain = false;
 async function restubRegion() {
   const part = state.parts[reg.partIdx], T = part && part.topo;
   if (reg.tool === 'auto' || !reg.plan || (reg.pending && !restubbing) || !T || regionWorkerKey !== T.uid || !getRegionWorker()) return recomputeRegion();
+  // the running job is out of date: its result is dropped and the newest settings follow when it is done
+  if (restubbing) { restubAgain = true; regionSeq++; return; }
   // pending: cutting waits until the new stub is there
-  const seq = ++regionSeq, capOpt = capOpts(); reg.pending = true; restubbing = true;
+  reg.pending = true; restubbing = true;
   status(tl('Stummel wird berechnet …'), 'busy');
-  let r = null;
-  try { r = await regionWorkerCall({ job: 'restub', key: T.uid, line: lineOpts(), capOpt }); } catch (e) { r = null; }
+  let r = null, seq = 0, capOpt = null;
+  do {
+    restubAgain = false; seq = ++regionSeq; capOpt = capOpts();
+    window.__restubJobs = (window.__restubJobs || 0) + 1;
+    try { r = await regionWorkerCall({ job: 'restub', key: T.uid, line: lineOpts(), capOpt }); } catch (e) { r = null; }
+    // a full computation took over in the meantime
+    if (!restubbing) return;
+  } while (restubAgain && state.parts[reg.partIdx] === part && reg.plan);
+  restubbing = false;
   if (seq !== regionSeq || state.parts[reg.partIdx] !== part) return;
-  reg.pending = false; restubbing = false;
+  reg.pending = false;
   if (!reg.plan) return;
   if (!r || !r.caps || r.caps.length !== reg.plan.caps.length) { recomputeRegion(); return; }
-  reg.plan.caps = r.caps;
   if (r.previews) r.caps.forEach((c, i) => { const pv = r.previews[i]; if (pv) capPrevCache.set(capPrevKey(T, capOpt, c), pv); });
-  renderRegionPanel(); updatePlanePreview();
-  status(tl('Stummel angepasst.'), 'ok');
+  // a handle held right now: shown when it is let go without a change (a change asks for a newer stub)
+  whenStubDragEnds(() => {
+    if (seq !== regionSeq || state.parts[reg.partIdx] !== part || !reg.plan || r.caps.length !== reg.plan.caps.length) return;
+    reg.plan.caps = r.caps;
+    renderRegionPanel(); updatePlanePreview();
+    status(tl('Stummel angepasst.'), 'ok');
+  });
 }
 export function recomputeRegion() {
-  restubbing = false;
+  restubbing = false; restubAgain = false;
   const part = state.parts[reg.partIdx];
   if (!part) return;
   prepInsideGrid(part);
@@ -482,8 +503,9 @@ export function recomputeRegion() {
       if (popt.snap && !onlyPaint && popt.overrides.length && !window.__paintSnapOld) popt.snapSel = applyOps(T, true);
       const sub = subtractedMask(T); const tB = performance.now();
       const baseKey = wandOpsKey(T), wandOnly = reg.ops.every((o) => o.kind === 'wand' || o.kind === 'part');
-      const plan = await regionPlanBg(part, T, reg.sel, sub, popt);
-      if (seq !== regionSeq || state.parts[reg.partIdx] !== part) return;
+      window.__regionPlans = (window.__regionPlans || 0) + 1;
+      const plan = await regionPlanBg(part, T, reg.sel, sub, popt, () => seq !== regionSeq);
+      if (seq !== regionSeq || state.parts[reg.partIdx] !== part || !plan) return;
       const tC = performance.now();
       reg.pending = false; reg.plan = plan;
       // Keep the snapped magic wand part: brush strokes painted on top are shown exactly over it
@@ -542,10 +564,10 @@ export function setupRegionTool() {
   document.querySelectorAll('[data-cutkind]').forEach((b) => (b.onclick = () => setCutKind(b.dataset.cutkind)));
   $('cutFace').onchange = () => syncCutKind();
   syncCutKind();
-  const stubChanged = () => { syncStubFine(); if (rc.active) recutChanged(); else if ($('cutFace').value === 'plane' && (reg.ops.length || reg.seeds.length)) restubRegion(); };
+  const stubChanged = () => { syncStubFine(); stubFollowFields(); if (rc.active) recutChanged(); else if ($('cutFace').value === 'plane' && (reg.ops.length || reg.seeds.length)) restubRegion(); };
   for (const id of ['cutDepth', 'cutAngle', 'cutTiltF', 'cutTiltS', 'cutSize', 'cutShape', 'cutShiftS', 'cutShiftV', 'cutRectW', 'cutRectH', 'cutRectRot']) {
     $(id).onchange = stubChanged;
-    $(id).addEventListener('input', syncStubFine);
+    $(id).addEventListener('input', () => { syncStubFine(); stubFollowFields(); });
   }
   // back to the automatic place: the middle of the material that can hold the stub
   $('cutCenter').onclick = () => { if (Number($('cutShiftS').value) === 0 && Number($('cutShiftV').value) === 0) return; $('cutShiftS').value = '0'; $('cutShiftV').value = '0'; stubChanged(); };

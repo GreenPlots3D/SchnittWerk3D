@@ -6,11 +6,11 @@ import * as C from './core.js';
 import * as R from './region.js';
 import * as J from './joints.js';
 import { $, downloads, setDownloads, setW, setWasmBin, state, status, W, wasmBin, setupContext } from './ui/context.js';
-import { asug, reg, regionClick, runAutoParts, topoOf, setupRegionTool } from './ui/region-tool.js';
+import { asug, recomputeRegion, reg, regionClick, runAutoParts, topoOf, setupRegionTool } from './ui/region-tool.js';
 import { seamsOf } from './ui/joint-tool.js';
 import { builtRecs, joint, jointConn, jointPinsFull, jointRedraw, jprof, partLoArrays, renderJointPanel, setupJointTool } from './ui/joint-tool.js';
 import { manualFor, setupConnectors } from './ui/connectors.js';
-import { camera, controls, previewGroup, renderer } from './ui/scene.js';
+import { camera, controls, previewGroup, renderer, scene } from './ui/scene.js';
 import { hiArrays, hiManifold, partTriCount, realManifold } from './ui/mesh.js';
 import { exportArrays, paintWholePart, setupPaint } from './ui/paint.js';
 import { workerCallSide } from './ui/workers.js';
@@ -22,9 +22,11 @@ import { asList, autosaveNow, loadProject, setupProject } from './ui/project.js'
 import { planeOffset, setupCutPlane } from './ui/cut-plane.js';
 import { contourChanged, contourDepth, contourExtHit, contourFollowing, contourShadeCover, xf, setupContour } from './ui/contour.js';
 import { lassoClick, lassoClose, setupLasso } from './ui/lasso.js';
+import { setupPathGlass, pickState, glassHit } from './ui/path-glass.js';
+import { pathGlassWanted } from './ui/stub-ghost.js';
 import { convertToPath, setupWandPath } from './ui/wand-path.js';
 import { brushCursor, setupBrush } from './ui/brush.js';
-import { insideGrid, insideRay, pathPreviewState, pointInside } from './ui/region-preview.js';
+import { insideGrid, insideRay, pathPreviewLines, pathPreviewOffOriginal, pathPreviewState, pointInside } from './ui/region-preview.js';
 import { setMode, setupModes } from './ui/modes.js';
 import { setupLoad } from './ui/load.js';
 import { setupCut } from './ui/cut.js';
@@ -36,11 +38,12 @@ import { setupExport } from './ui/export.js';
 import { setupSuggest } from './ui/suggest.js';
 import { setupMaterials } from './ui/materials.js';
 import { setupSettings } from './ui/settings.js';
+import { scrubText, setupReport } from './ui/report.js';
 import { setupHistory } from './ui/history.js';
 import { setupHandTool } from './ui/hand-tool.js';
 import { arrowScreens, setupPullArrows } from './ui/pull-arrow.js';
 import { partLabelLayoutTime, partLabelScreens, setupPartLabels } from './ui/part-labels.js';
-import { setupStubHandles, stubHandleScreens } from './ui/stub-handles.js';
+import { setupStubHandles, stubFollowState, stubHandleScreens } from './ui/stub-handles.js';
 import { depthHandleScreens, setupContourDepth } from './ui/contour-depth.js';
 import { setupPrinter } from './ui/printer.js';
 import { setupLayout } from './ui/layout.js';
@@ -64,11 +67,13 @@ setupContour();
 setupSuggest();
 setupRegionTool();
 setupLasso();
+setupPathGlass();
 setupWandPath();
 setupConnectors();
 setupBrush();
 setupModes();
 setupSettings();
+setupReport();
 setupMaterials();
 setupJointTool();
 setupHistory();
@@ -109,21 +114,29 @@ window.__schnittwerk = {
   get selected() { return state.selected; },
   labelLayoutTime: () => partLabelLayoutTime(),
   // Test helper: can part i be pulled out of part j straight along dir without running into it?
+  async slideInfo(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return { free: r.straight.free === Infinity ? Infinity : +r.straight.free.toFixed(2), vol: +(r.straight.vol || 0).toFixed(3) }; },
   async slideFree(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return r.straight.free === Infinity; },
   get picked() { return state.picked; },
   get pullDirs() { return state.parts.map((p) => p._pullDir && p._pullDir.map((v) => +v.toFixed(3))); },
   get stubHandles() { return stubHandleScreens(); },
   get depthHandles() { return depthHandleScreens(); },
   get ghosted() { return state.parts.map((p) => !!(p.mesh && p.mesh.userData.preGhost)); },
+  // Test helper: per painted part, its colour overlays: how many are glassy and their current colours
+  get paintGlass() { return state.parts.filter((p) => p.mesh).map((p) => { const o = p.mesh.children.filter((c) => c.userData.paintSlot); return { n: o.length, glassy: o.filter((c) => c.userData.preGhost).length, colors: o.map((c) => c.userData.preGhost ? c.userData.preGhost.color.getHexString() : c.material.color.getHexString()), glassColors: o.filter((c) => c.userData.preGhost).map((c) => c.material.color.getHexString()) }; }).filter((x) => x.n); },
   setPull(i, v) { state.parts[i].pull = v; applyExplode(); },
   get pulls() { return state.parts.map((p) => +(p.pull || 0).toFixed(2)); },
   i18nMissing: () => missingTexts(),
+  reportScrub: (s) => scrubText(s),
   // Test helper: for every part with a cut face towards a bigger part, the share of its displayed movement relative
   // to that part that goes along the face's pull direction (1 = straight off the face); smallest value and count
   explodeCheck() { const P = state.parts, vol = P.map((p) => p.m.volume()); let min = Infinity, n = 0; P.forEach((p, i) => { const s = seamsOf(i).find((x) => vol[x.b] > vol[i]); if (!s || !p.mesh) return; const d = J.capExplodeDir(s.cap), q = P[s.b].mesh.position, r = [p.mesh.position.x - q.x, p.mesh.position.y - q.y, p.mesh.position.z - q.z], L = Math.hypot(...r); if (L < 1e-6) return; n++; min = Math.min(min, -(r[0] * d[0] + r[1] * d[1] + r[2] * d[2]) / L); }); return { n, min: n ? +min.toFixed(3) : null }; },
     async poses(i) { await rememberCuts(); const p = state.parts[i]; const ps = await posesOf(p); return { cuts: p.cutDirs || [], poses: [...ps], current: ps.current }; },
   get dowelList() { return state.dowels.map((d) => [d.label, d.count]); },
   get jointCo() { const co = jointConn(); return co && { r: co.radius, len: co.length, from: co.autoFrom, pins: joint.pins.length, ne: joint.cap && joint.cap.edges.length, nt: joint.cap && joint.cap.tris.length, area: joint.cap && Math.round(joint.cap.area) }; },
+  get stubFollow() { return stubFollowState(); },
+  // Test helpers: the selection now shown (size, lines, part) and how often it was worked out in full
+  regionSig() { const L = reg.lab; let n = 0; if (L) for (let f = 0; f < L.length; f++) n += L[f]; const c = reg.plan && reg.plan.caps[0]; return { n, caps: reg.plan ? reg.plan.caps.length : 0, loop: c ? c.loop.length : 0, part: reg.partIdx, plans: window.__regionPlans || 0 }; },
+  regionRecompute() { return recomputeRegion(); },
   partBox() { const p = cur(); if (!p) return null; const b = C.bbox(p.m); return { min: b.min.map((x) => +x.toFixed(2)), max: b.max.map((x) => +x.toFixed(2)), rotQ: p.rotQ || null }; },
   // Centre of the current selection (position within the part, without offset) and a boundary triangle
   selCenter() { const p = cur(), T = p.topo, L = reg.lab || reg.sel; if (!T || !L) return null; let c = [0, 0, 0], n = 0, edge = -1; for (let f = 0; f < T.nT; f++) if (L[f]) { n++; for (let k = 0; k < 3; k++) c[k] += T.cen[f * 3 + k]; if (edge < 0) for (let k = 0; k < 3; k++) { const g = T.nbr[f * 3 + k]; if (g >= 0 && !L[g]) edge = f; } } if (!n) return null; const off = p.mesh.position; return { c: c.map((v, k) => v / n ), edge: edge >= 0 ? [0, 1, 2].map((k) => T.cen[edge * 3 + k]) : null, ops: reg.ops.map((o) => o.kind + ':' + o.op) }; },
@@ -157,6 +170,8 @@ window.__schnittwerk = {
   get partInfo2() { return state.parts.map((p) => [p.name, Math.round(p.m.volume()), p.m.numTri(), p.hi ? hiArrays(p).tri.length / 3 : 0]); },
   selBorder(k) { const p = state.parts[reg.partIdx], T = p && p.topo; if (!T || !reg.sel) return []; const out = []; for (let f = 0; f < T.nT && out.length < 20000; f++) if (!reg.sel[f]) { for (let j = 0; j < 3; j++) { const g = T.nbr[f * 3 + j]; if (g >= 0 && reg.sel[g]) { out.push(f); break; } } } const r = []; for (let i = 0; i < k && out.length; i++) r.push(out[Math.floor((i * 7919 + 17) % out.length)]); return r; },
   selInner(k) { const p = state.parts[reg.partIdx], T = p && p.topo; if (!T || !reg.sel) return []; const out = []; for (let f = 0; f < T.nT; f++) if (reg.sel[f]) out.push(f); const r = []; for (let i = 0; i < k && out.length; i++) r.push(out[Math.floor((i * 104729 + 31) % out.length)]); return r; },
+  // Test helper: stub bodies drawn in the preview (solid in the glass view) and whether the glass view is on
+  get stubPreview() { const o = previewGroup.children.filter((c) => c.userData.stubBody); return { bodies: o.length, solid: o.filter((c) => c.renderOrder === 20).length, tris: o.reduce((n, c) => n + c.geometry.getAttribute('position').count / 3, 0) }; },
   get regOps() { return reg.ops.map((o) => `${o.kind}:${o.op}:${o.tol ?? ''}`); },
   compVols(i) { return hiManifold(state.parts[i]).decompose().map((x) => ({ v: +x.volume().toFixed(4), t: x.numTri(), d: +Math.hypot(...C.bbox(x).size).toFixed(2) })); },
   insideCheck(n) { const part = cur(); const b = C.bbox(part.m); let bad = 0, ins = 0; const t0 = performance.now(); insideGrid(part); const tb = performance.now() - t0; let tg = 0, tr = 0;
@@ -172,6 +187,13 @@ window.__schnittwerk = {
   overlapInfo(i, j) { const A = hiManifold(state.parts[i]), B = hiManifold(state.parts[j]); const I = A.intersect(B); const r = { a: A.volume(), aStat: A.status(), b: B.volume(), bStat: B.status(), aGenus: A.genus(), bGenus: B.genus(), comps: I.decompose().map((x) => +x.volume().toFixed(1)).sort((x, y) => x - y).slice(0, 12), u: A.add(B).volume() }; I.delete(); return r; },
   overlap(i, j) { const I = hiManifold(state.parts[i]).intersect(hiManifold(state.parts[j])); const v = I.volume(); I.delete(); return v; },
   get preview() { return previewGroup.children.length; },
+  // Test helper: how far each previewed cap leaves the model (area mm², depth mm), null where it stays inside
+  capOutside() { const part = cur(); if (!reg.plan || !part) return []; return reg.plan.caps.map((cap) => { if (cap.flushTris) return null; const r = R.capOutsideBody(reg.plan, cap); return r && { area: +r.area.toFixed(2), depth: +r.depth.toFixed(3) }; }); },
+  keepOriginal() { window.__origArr = exportArrays(cur()); },
+  // Test helper: centres of the selected triangles (mm, two decimals), to save a selection for a real-model test case
+  get selPoints() { const p = cur(), T = topoOf(p), L = reg.lab, out = []; if (L) for (let f = 0; f < T.nT; f++) if (L[f]) for (let k = 0; k < 3; k++) out.push(Math.round(T.cen[f * 3 + k] * 100) / 100); return { refLen: T.refLen, box: C.bbox(p.m), pts: out }; },
+  async outsideOriginal() { const o = window.__origArr, out = []; for (const p of state.parts) { const r = await workerCallSide({ job: 'overlap', sub: true, a: exportArrays(p), b: o }); out.push({ name: p.name, v: +r.v.toFixed(4), piece: +r.piece.toFixed(4), box: r.box }); } return out; },
+
   get regionLoop() { if (!reg.plan || !reg.plan.loops.length) return null; const P = reg.plan.T.pos; return reg.plan.loops[0].map((v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]); },
   // Test helper: distance of the separation line from the straight strokes of the path tool (max, median, count)
   get pathDev() {
@@ -191,12 +213,21 @@ window.__schnittwerk = {
   // Test helpers: magic wand selection to paths, and the converted paths (anchors and strokes per path)
   wandToPath() { return convertToPath(); },
   get pathPreview() { return pathPreviewState(); },
+  get pathLines() { return pathPreviewLines(); },
+  get pathOff() { return pathPreviewOffOriginal(); },
   get wandPaths() { return reg.ops.filter((o) => o.meta).map((o) => ({ op: o.op, anchors: o.meta.filter((m) => m & 1).length, strokes: o.pts.length, sharp: o.meta.filter((m) => m & 2).length, hand: o.meta.filter((m) => m & 4).length })); },
   wandPathPts(i) { const o = reg.ops.filter((x) => x.meta)[i]; return o ? o.pts : null; },
   get wandPathActive() { return { opRef: reg.lasso.opRef, anchors: reg.lasso.pts.filter((q) => q.anchor).map((q) => q.p), pts: reg.lasso.pts.map((q) => ({ p: q.p, a: !!q.anchor, h: !!q.hand })), tool: reg.tool, wandPath: !!reg.wandPath, sel: reg.lab ? reg.lab.reduce((s, x) => s + x, 0) : 0 }; },
   hitPoint(x, y) { const h = hitAt({ clientX: x, clientY: y }); return h ? { p: h.point.toArray(), face: h.faceIndex } : null; },
   get caps() { return reg.plan ? reg.plan.caps.map((c, i) => ({ center: c.center, manual: manualFor(c) ? manualFor(c).pts.length : null })) : []; },
   get planeOff() { return planeOffset(); },
+  // Test helpers for the path tool's see-through view: switched on, layers under a screen point (last pick), the point
+  // chosen there (part coordinates) and the part's glass state
+  // Test helper: opacity of the middle pixel of a fresh frame (0 = background only)
+  get centerAlpha() { renderer.render(scene, camera); const gl = renderer.getContext(), px = new Uint8Array(4); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return px[3]; },
+  get clipping() { return { near: camera.near, far: camera.far, dist: camera.position.distanceTo(controls.target) }; },
+  get pathGlass() { return pathGlassWanted(); },
+  glassPick(x, y) { const h = glassHit({ clientX: x, clientY: y }); return h ? { p: h.point.clone().sub(cur().mesh.position).toArray(), ...pickState() } : null; },
   get lassoPts() { return reg.lasso.pts.map((q) => q.p); },
   get joint() { return { a: joint.a, b: joint.b, n: joint.cap ? joint.cap.normal.slice() : null, area: joint.cap ? Math.round(joint.cap.area) : 0, pins: joint.pins.map((q) => ({ p: q.p.map((x) => +x.toFixed(2)), bad: q.bad, tilt: q.tilt, rot: q.rot || 0 })), sel: joint.sel, seams: joint.seams.length, info: $('jointInfo').textContent, stat: $('jointStat').textContent }; },
   jointPinScreen(i) { const q = joint.pins[i]; const v = new THREE.Vector3(...q.p).add(state.parts[joint.a].mesh.position).project(camera); const r = renderer.domElement.getBoundingClientRect(); return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; },
@@ -230,6 +261,7 @@ window.__schnittwerk = {
   get contourState() { return { pts: state.pts.map((q) => q.slice()), closed: $('closed').checked, view: state.view, sel: $('view').value, following: contourFollowing(), restore: !$('contourRestore').hidden, px: xf ? state.pts.map((q) => xf.toPx(q)) : null }; },
   contourPx(mm) { return xf ? xf.toPx(mm) : null; },
   orbitStep(a) { const o = controls.target, p = camera.position.clone().sub(o); p.applyAxisAngle(new THREE.Vector3(0, 0, 1), a); camera.position.copy(o).add(p); controls.update(); },
+  camState() { return { pos: camera.position.toArray(), target: controls.target.toArray() }; },
   cameraDir(d) { const o = controls.target, D = camera.position.distanceTo(o), v = new THREE.Vector3(...d).normalize(); camera.position.copy(o).addScaledVector(v, D); controls.update(); },
   get contourShadeCover() { return contourShadeCover(); },
   cameraBack() { camera.updateMatrixWorld(); const e = camera.matrixWorld.elements, l = Math.hypot(e[8], e[9], e[10]); return [e[8] / l, e[9] / l, e[10] / l]; },

@@ -12,6 +12,8 @@ import { selectPart } from './parts.js';
 import { pickAt } from './suggest.js';
 import { lassoDown, lassoDrag, lassoMove, lassoUp } from './lasso.js';
 import { brush, brushDown, brushMove, brushUp } from './brush.js';
+import { pathGlassWanted } from './stub-ghost.js';
+import { glassHit } from './path-glass.js';
 
 // Click a part = select it
 export const ray = new THREE.Raycaster();
@@ -72,7 +74,7 @@ export function setupPointer() {
     if (state.working) return;
     if (placing && (state.mode === 'region' || state.mode === 'plane')) { placeClick(e); return; }
     if (state.mode === 'joint') { jointClick(e); return; }
-    const hit = hitAt(e);
+    const hit = state.mode === 'region' && pathGlassWanted() ? glassHit(e) : hitAt(e);
     if (!hit) return;
     const idx = hit.object.userData.index;
     if (state.mode === 'pick') pickAt(idx, hit);

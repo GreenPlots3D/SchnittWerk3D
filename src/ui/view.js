@@ -6,14 +6,14 @@ import { $, fmt, state, status } from './context.js';
 import { asug, autoPartsStale, renderAutoPanel } from './region-tool.js';
 import { ensureSeams, joint, jointShow, seamsMissing, seamsOf } from './joint-tool.js';
 import { chop, chopClear } from './split.js';
-import { camera, controls, grid, world } from './scene.js';
+import { camera, controls, grid, requestRender, world } from './scene.js';
 import { geomFromArrays, geomFromManifold, hiArrays, meshArrays } from './mesh.js';
 import { addPaintOverlay } from './paint.js';
 import { handMark } from './hand-tool.js';
 import { xfAdjust, xfm } from './transform.js';
 import { pullArrowsSync } from './pull-arrow.js';
 import { partLabelsSync } from './part-labels.js';
-import { pickRoot } from '../explode-tree.js';
+import { freeDirections, pickRoot } from '../explode-tree.js';
 import { cur, partYaw, yawBox } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { getWorker } from './workers.js';
@@ -58,15 +58,18 @@ export function rebuildMeshes() {
 // flat - horizontally away from the centre only
 // In addition each part can be moved by hand (Ctrl + drag, Ctrl + double-click resets).
 export let explodeCache = { key: '', dirs: null };
+// Directions a part can be given by hand: along an axis of the model (the sign follows the automatic direction)
+export const DIR_AXES = [null, [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+export const DIR_NAMES = ['automatisch', 'zur Seite', 'nach vorn', 'nach oben'];
 // Nearest main axis (signed) when the direction clearly points along one; oblique directions stay as they are
 // Direction a part comes off a cut face. With a stub or insert exactly along its axis (also when it is tilted),
 // otherwise like a mould; in axis mode a free face snaps to the nearest main axis.
 function pullOf(cap, mode, partner) {
   const d0 = J.capPullDir(cap), plug = J.capPlugDir(cap, d0);
   const mark = (v, sure) => { if (v) v.sure = sure; return v; };
-  if (plug) return mark(plug, true);
+  if (plug) { plug.plug = !plug.loose; return mark(plug, true); }
   // the other side of the same seam sees the same stub from its socket
-  const p = partner && J.capPlugDir(partner); if (p) return mark(p.map((x) => -x), true);
+  const p = partner && J.capPlugDir(partner); if (p) { const r = p.map((x) => -x); r.plug = !p.loose; return mark(r, true); }
   if (mode !== 'axis') return mark(d0, false);
   const r = snapToAxis(d0);
   return mark(r, r !== d0);
@@ -89,7 +92,7 @@ export function setExplodeTogether(v) {
   const b = $('explodeToggle'); if (b) { b.textContent = tl(explodeTogether ? 'Auseinander' : 'Zusammen'); b.setAttribute('aria-pressed', explodeTogether ? 'true' : 'false'); }
 }
 function explodeDirs(mode) {
-  const key = mode + '|' + state.parts.map((p) => p.m.numTri() + ':' + (p.center || []).join(',')).join(';');
+  const key = mode + '|' + state.parts.map((p) => p.m.numTri() + ':' + (p.center || []).join(',') + ':' + (p.dirMode || 0)).join(';');
   if (explodeCache.key === key) return explodeCache.dirs;
   const n = state.parts.length, c = state.modelCenter;
   const dirs = state.parts.map(() => [0, 0, 0]);
@@ -110,7 +113,7 @@ function explodeDirs(mode) {
     const root = pickRoot(state.parts.map((p, i) => { const b = C.bbox(p.m); return { min: b.min, max: b.max, vol: vol[i] }; }));
     const placed = new Array(n).fill(false); placed[root] = true; dirs[root] = [0, 0, 0];
     // Each part's own step relative to its parent: the pull handle and the parts attached to it use this
-    const own = [], parent = new Array(n).fill(-1); dirs.own = own; dirs.parent = parent;
+    const own = [], parent = new Array(n).fill(-1), order = []; dirs.own = own; dirs.parent = parent;
     const edges = [];
     state.parts.forEach((A, i) => { for (const s of seamsOf(i)) edges.push({ i, j: s.b, area: s.cap.area, n: () => pullOf(s.cap, mode, partnerCap(i, s)) }); });
     // Choose the parent by seam size. A seam whose direction is only a guess does not outrank a clear one by size alone,
@@ -130,7 +133,21 @@ function explodeDirs(mode) {
         if (r > best) { best = r; e = q; d = v; }
       }
       if (!e) break;
-      dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true; own[e.j] = d; parent[e.j] = e.i;
+      dirs[e.j] = [0, 1, 2].map((k) => dirs[e.i][k] + d[k]); placed[e.j] = true; own[e.j] = d; parent[e.j] = e.i; order.push(e.j);
+    }
+    const recompute = () => { for (const j of order) dirs[j] = [0, 1, 2].map((k) => dirs[parent[j]][k] + own[j][k]); };
+    freeDirections(n, edges, parent, own, state.parts, mode === 'axis' ? snapToAxis : null);
+    recompute();
+    // A direction the user chose for a part (double click on its handle) replaces the automatic one; what hangs on the
+    // part keeps its own step relative to it
+    if (state.parts.some((p, j) => p.dirMode && parent[j] >= 0)) {
+      state.parts.forEach((p, j) => {
+        if (!p.dirMode || parent[j] < 0) return;
+        const ax = DIR_AXES[p.dirMode], k = ax.findIndex((x) => x), auto = own[j];
+        let sg = Math.abs(auto[k]) > 0.1 ? Math.sign(auto[k]) : Math.sign(((p.center || c)[k] - (state.parts[parent[j]].center || c)[k]) || 1);
+        own[j] = ax.map((x) => x * sg);
+      });
+      recompute();
     }
     const touched = placed;
     for (let i = 0; i < n; i++) if (!touched[i]) dirs[i] = [0, 0, 0];
@@ -328,7 +345,8 @@ export function syncPlaceButtons() {
 // Reach of the slider for all parts together; single parts go further at their arrow
 export function explodeMax() { return state.modelDiag ? Math.max(10, Math.round(state.modelDiag * 0.2)) : 50; }
 
-export function frameCamera() {
+// Box around all visible parts (plate groups included while the plate view is on)
+function visibleBounds() {
   const all = new THREE.Box3();
   // Use the part data rather than the display geometry: display meshes may still be filled in the background
   state.parts.forEach((p) => {
@@ -337,10 +355,28 @@ export function frameCamera() {
     all.expandByPoint(new THREE.Vector3(...b.min).add(o)); all.expandByPoint(new THREE.Vector3(...b.max).add(o));
   });
   if ($('explodeMode').value === 'plate' && plateGroup.children.length) all.expandByObject(plateGroup); // show whole plates
+  return all;
+}
+const fitDistance = (size) => size.length() * 0.5 / Math.sin((camera.fov * Math.PI) / 360) * 1.15;
+
+// Zoom out to the whole figure: same viewing direction, same selection and tool, only the camera distance and
+// the orbit centre change (the button next to the view and the Home key)
+export function zoomToFit() {
+  const all = visibleBounds(); if (all.isEmpty()) return false;
+  const size = all.getSize(new THREE.Vector3()), cen = all.getCenter(new THREE.Vector3()), d = fitDistance(size);
+  const dir = camera.position.clone().sub(controls.target); if (dir.lengthSq() < 1e-12) dir.set(0.55, -0.75, 0.45);
+  camera.position.copy(cen).addScaledVector(dir.normalize(), d);
+  controls.target.copy(cen);
+  camera.near = d / 100; camera.far = d * 20; camera.updateProjectionMatrix();
+  controls.update(); requestRender();
+  return true;
+}
+
+export function frameCamera() {
+  const all = visibleBounds();
   if (all.isEmpty()) return;
   const size = all.getSize(new THREE.Vector3()), cen = all.getCenter(new THREE.Vector3());
-  const r = size.length() * 0.5;
-  const d = r / Math.sin((camera.fov * Math.PI) / 360) * 1.15;
+  const d = fitDistance(size);
   camera.position.set(cen.x + d * 0.55, cen.y - d * 0.75, cen.z + d * 0.45);
   controls.target.copy(cen);
   camera.near = d / 100; camera.far = d * 20; camera.updateProjectionMatrix();
@@ -394,6 +430,11 @@ function glideFrom(prev) {
 }
 export function setupView() {
   world.add(plateGroup);
+  $('zoomFit3d').onclick = () => { zoomToFit(); };
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Home' || e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select, textarea')) return;
+    if (zoomToFit()) e.preventDefault();
+  });
   $('explode').oninput = () => {
     if ($('explodeMode').value === 'plate') { plateGap = Number($('explode').value); try { localStorage.setItem('schnittwerk.plateGap', String(plateGap)); } catch { /* storage unavailable */ } }
     setExplodeTogether(false); applyExplode(); updatePlanePreview();

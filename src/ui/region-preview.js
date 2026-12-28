@@ -18,6 +18,10 @@ import { tl, tln } from '../i18n.js';
 import { recutShown } from './recut.js';
 import { setStubGhost, stubGhostWanted } from './stub-ghost.js';
 import { addStubHandle } from './stub-handles.js';
+import { cancelPreviewJobs, workerCallPreview } from './workers.js';
+import { regionJobBase } from './cut.js';
+import { hiArrays } from './mesh.js';
+import { pointTri2 } from '../joints.js';
 
 // Stub of a flat cut face at line i: switched by the user, otherwise on for the main seams only
 export const stubOn = (cap, i) => !!(cap.flush && cap.flush.sunk && (reg.capStub[i] ?? cap.flush.auto ?? true));
@@ -44,7 +48,7 @@ export function renderRegionPanel() {
   const partR = state.parts[reg.partIdx];
   if (reg.lab && partR?.topo) {
     const T = partR.topo; let a = 0, tot = 0; for (let f = 0; f < T.nT; f++) { tot += T.area[f]; if (reg.lab[f]) a += T.area[f]; }
-    $('selInfo').textContent = tl('Auswahl: {p} % der Oberfläche', { p: fmt(100 * a / tot, 0) });
+    $('selInfo').textContent = tl('Auswahl: {p} % der Oberfläche', { p: fmt(100 * a / tot, 100 * a / tot < 1 ? 2 : 100 * a / tot < 10 ? 1 : 0) });
   } else $('selInfo').textContent = tl('Noch nichts ausgewählt');
   if (state.mode === 'region') updateHint();
   syncWandPathUi();
@@ -132,6 +136,15 @@ export function pointInside(part, pLocal) {
   return n % 2 === 1;
 }
 export const capPrevCache = new Map();
+// The cap as it is cut: where it would cross air outside the model (a line over a groove), the cut keeps the model's
+// own surface there, so those triangles are left out of the preview as well
+const capOutCache = new WeakMap();
+function capInside(T, plan, cap) {
+  if (cap.flushTris) return R.capPositions(T, plan, cap);
+  let out = capOutCache.get(cap.tris);
+  if (out === undefined) { out = R.capOutsideBody(plan, cap, undefined, true); capOutCache.set(cap.tris, out); }
+  return out ? out.keep : R.capPositions(T, plan, cap);
+}
 export function capPrevKey(T, o, cap) { return (T.uid || 0) + '|' + JSON.stringify(o) + '|' + cap.loop.join(','); }
 function capPreviewCached(T, plan, cap, o) {
   const key = capPrevKey(T, o, cap);
@@ -346,6 +359,7 @@ let pathArea = null;
 function pathAreaMesh(part, T, ops) {
   const key = (T.uid || 0) + '|' + JSON.stringify(ops.map((o) => [o.pts, o.straight, o.op, o.grp, o.faces.length]));
   if (pathArea && pathArea.key === key) return pathArea.mesh;
+  cancelHiPreview(); // a new edit: the exact computation on the original starts over after a pause
   if (pathArea && pathArea.mesh) { pathArea.mesh.geometry.dispose(); }
   pathArea = { key, mesh: null, lines: null, note: 'fail' };
   let sp = null;
@@ -395,8 +409,42 @@ function pathAreaMesh(part, T, ops) {
   // the lines exactly as they will be cut
   const ll = 0; // drawn without depth test, like the strokes of a single path
   pathArea.lines = sp.loops.map((lp) => lp.map((v) => [sp.pos[v * 3] + vn[v * 3] * ll, sp.pos[v * 3 + 1] + vn[v * 3 + 1] * ll, sp.pos[v * 3 + 2] + vn[v * 3 + 2] * ll]));
+  scheduleHiPreview(part, T, key);
   return mesh;
 }
+// Exact preview on the original. The preview above is built on the working mesh and fast; once the edits have paused
+// the worker makes the same transfer to the original as the cut will, and the coloured area and the lines are
+// swapped for the result. Until then (or if it fails, or memory is short) the quick preview stays.
+const HI_IDLE_MS = 600;
+let hiTimer = 0, hiGen = 0;
+export function cancelHiPreview() { hiGen++; clearTimeout(hiTimer); cancelPreviewJobs(); }
+function scheduleHiPreview(part, T, key) {
+  if (window.__noHiPreview || !part.hi || !part.hi.mesh) return;
+  const gen = hiGen;
+  hiTimer = setTimeout(() => runHiPreview(part, T, key, gen), HI_IDLE_MS);
+}
+async function runHiPreview(part, T, key, gen) {
+  const live = () => gen === hiGen && !state.working && pathArea && pathArea.key === key && state.parts[reg.partIdx] === part && state.mode === 'region';
+  if (!live()) return;
+  const t0 = performance.now();
+  try {
+    const job = regionJobBase(part, T, { pos: T.pos, tri: T.tri }), h = hiArrays(part);
+    const r = await workerCallPreview({ job: 'hiPreview', ...job, hi: { pos: h.pos, tri: h.tri } });
+    window.__hiPreviewLast = { ms: Math.round(performance.now() - t0), worker: r.ms, tris: r.tris, mode: r.mode, rough: r.rough, none: !!r.none };
+    if (r.none || !live()) return;
+    const t1 = performance.now();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(r.nrm, 3)); g.setIndex(new THREE.BufferAttribute(r.idx, 1));
+    const mesh = new THREE.Mesh(g, null); mesh.raycast = () => {}; mesh.frustumCulled = false; mesh.userData.sharedGeometry = true;
+    if (pathArea.mesh) pathArea.mesh.geometry.dispose();
+    pathArea.mesh = mesh;
+    pathArea.lines = r.lines.map((a) => { const l = []; for (let i = 0; i < a.length; i += 3) l.push([a[i], a[i + 1], a[i + 2]]); return l; });
+    pathArea.note = r.rough ? 'rough' : null; pathArea.rough = r.rough; pathArea.hi = true;
+    updatePlanePreview();
+    window.__hiPreviewLast.swap = Math.round(performance.now() - t1);
+  } catch (e) { /* stays with the quick preview */ }
+}
+
 // A hint for the status line when the path line could not be followed exactly everywhere
 export function pathPreviewNote() {
   if (!pathArea || !(pathOp() || pathOpsAll())) return '';
@@ -406,7 +454,29 @@ export function pathPreviewNote() {
   return '';
 }
 // For tests: is the selection shown exactly along the path lines, and with how many lines
-export const pathPreviewState = () => ({ exact: !!(pathArea && pathArea.mesh && previewGroup.children.includes(pathArea.mesh)), lines: pathArea && pathArea.lines ? pathArea.lines.length : 0, note: pathArea ? pathArea.note : null });
+// Test helper: the lines of the exact path preview (points along each line)
+export const pathPreviewLines = () => (pathArea && pathArea.lines ? pathArea.lines : null);
+export const pathPreviewState = () => ({ hi: !!(pathArea && pathArea.hi), exact: !!(pathArea && pathArea.mesh && previewGroup.children.includes(pathArea.mesh)), lines: pathArea && pathArea.lines ? pathArea.lines.length : 0, note: pathArea ? pathArea.note : null });
+// Test helper: how far the shown area and lines lie from the surface of the original (largest distance of sampled
+// points), so a preview that sits on the working mesh instead is caught
+export function pathPreviewOffOriginal() {
+  const part = state.parts[reg.partIdx], h = part && part.hi && part.hi.mesh;
+  if (!h || !pathArea || !pathArea.mesh || !pathArea.lines) return null;
+  const P = h.pos, I = h.tri, nT = I.length / 3, pt = (v) => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+  let el = 0; const n0 = Math.min(nT, 3000); for (let f = 0; f < n0; f++) { const a = pt(I[f * 3]), b = pt(I[f * 3 + 1]); el += Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+  const cs = (el / n0) * 4, key = (x, y, z) => x + ',' + y + ',' + z, grid = new Map(), cell = (c) => Math.floor(c / cs);
+  for (let f = 0; f < nT; f++) { const a = I[f * 3], b = I[f * 3 + 1], c = I[f * 3 + 2]; const k = key(cell((P[a * 3] + P[b * 3] + P[c * 3]) / 3), cell((P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3), cell((P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3)); let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(f); }
+  const dist = (q) => {
+    let best = Infinity; const cx = cell(q[0]), cy = cell(q[1]), cz = cell(q[2]);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (const f of grid.get(key(cx + dx, cy + dy, cz + dz)) || []) { const d = pointTri2(q, pt(I[f * 3]), pt(I[f * 3 + 1]), pt(I[f * 3 + 2])); if (d < best) best = d; }
+    return Math.sqrt(best);
+  };
+  let lineMax = 0, blueMax = 0, nl = 0, nb = 0;
+  for (const l of pathArea.lines) { const st = Math.max(1, Math.floor(l.length / 150)); for (let i = 0; i < l.length; i += st) { lineMax = Math.max(lineMax, dist(l[i])); nl++; } }
+  const bp = pathArea.mesh.geometry.attributes.position, st = Math.max(1, Math.floor(bp.count / 300));
+  for (let i = 0; i < bp.count; i += st) { blueMax = Math.max(blueMax, dist([bp.getX(i), bp.getY(i), bp.getZ(i)])); nb++; }
+  return { lineMax, blueMax, nl, nb, hi: !!pathArea.hi };
+}
 export function renderRegionPreview() {
   const part = state.parts[reg.partIdx];
   if (!part || !part.topo) return;
@@ -448,6 +518,26 @@ export function renderRegionPreview() {
   // Separation lines just above the surface
   const lift = T.refLen * 0.6;
   const hasBrush = reg.ops.some((o) => o.kind === 'brush');
+  // The stub of a straight cut below its line, drawn for every kind of selection (also the brush, which draws its
+  // own edge line): through the model; in the glass view (stub settings open) solid and shaded with its handles
+  const drawSunkStub = (fc) => {
+    const segs = (arr, mat, order) => { const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3)); const l = new THREE.LineSegments(g2, mat); l.position.copy(off); l.renderOrder = order; previewGroup.add(l); };
+    // The stub lies inside the model and is drawn through it: a faint body for direction and length, its end
+    // and edges, and in front the outline where it enters the rest (the size of the receptacle), so it can be
+    // judged against the line around it
+    const n0 = previewGroup.children.length, ghost = stubGhostWanted();
+    if (fc.flushSolid) {
+      const g3 = new THREE.BufferGeometry(); g3.setAttribute('position', new THREE.BufferAttribute(fc.flushSolid, 3)); g3.computeVertexNormals();
+      // in the glass view (stub settings open) the stub is drawn solid and shaded
+      const sm = new THREE.Mesh(g3, ghost ? new THREE.MeshLambertMaterial({ color: 0xff8c1a, emissive: 0x552200, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, side: THREE.DoubleSide }) : new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+      sm.position.copy(off); sm.renderOrder = ghost ? 20 : 10; sm.userData.stubBody = true; previewGroup.add(sm);
+      if (ghost) setStubGhost(true);
+    }
+    segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffb347, depthTest: false, transparent: true, opacity: 0.7 }), 10);
+    if (fc.flushTop) segs(fc.flushTop, new THREE.LineBasicMaterial({ color: 0xffd27a, depthTest: false }), 11);
+    // a rectangle stub gets handles; its body and edges follow a drag at once
+    if (ghost && fc.flushSolid) addStubHandle(fc.flush, off, previewGroup.children.slice(n0));
+  };
   if (hasBrush) {
     // With the brush: show the line where the round edge really lies (across the triangles)
     const vn = topoNormals(T), seg = R.isoSegments(T, w, 0.5, skip), nx = ex ? ex.line.length : 0, arr = new Float32Array(seg.length * 3 + nx);
@@ -455,6 +545,7 @@ export function renderRegionPreview() {
     if (nx) arr.set(ex.line, seg.length * 3);
     const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3));
     const l = new THREE.LineSegments(g2, new THREE.LineBasicMaterial({ color: 0xffffff })); l.position.copy(off); l.renderOrder = 9; previewGroup.add(l);
+    if (reg.plan) reg.plan.caps.forEach((fc, li) => { if (fc && fc.flushLine && fc.flush && fc.flush.sunk && capTypeAt(li) !== 'insert' && stubOn(fc, li)) drawSunkStub(fc); });
   } else if (pathOnly()) {
     // A line drawn with the path tool alone: show its strokes exactly as they will be cut
     const L = reg.lasso, n = L.pts.length;
@@ -467,23 +558,7 @@ export function renderRegionPreview() {
       const sunk = fc.flush && fc.flush.sunk;
       const segs = (arr, mat, order) => { const g2 = new THREE.BufferGeometry(); g2.setAttribute('position', new THREE.BufferAttribute(arr, 3)); const l = new THREE.LineSegments(g2, mat); l.position.copy(off); l.renderOrder = order; previewGroup.add(l); };
       if (!sunk) segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffffff }), 9);
-      else {
-        // The stub lies inside the model and is drawn through it: a faint body for direction and length, its end
-        // and edges, and in front the outline where it enters the rest (the size of the receptacle), so it can be
-        // judged against the line around it
-        const n0 = previewGroup.children.length, ghost = stubGhostWanted();
-        if (fc.flushSolid) {
-          const g3 = new THREE.BufferGeometry(); g3.setAttribute('position', new THREE.BufferAttribute(fc.flushSolid, 3)); g3.computeVertexNormals();
-          // in the glass view (stub settings open) the stub is drawn solid and shaded
-          const sm = new THREE.Mesh(g3, ghost ? new THREE.MeshLambertMaterial({ color: 0xff8c1a, emissive: 0x552200, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, side: THREE.DoubleSide }) : new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-          sm.position.copy(off); sm.renderOrder = ghost ? 20 : 10; previewGroup.add(sm);
-          if (ghost) setStubGhost(true);
-        }
-        segs(fc.flushLine, new THREE.LineBasicMaterial({ color: 0xffb347, depthTest: false, transparent: true, opacity: 0.7 }), 10);
-        if (fc.flushTop) segs(fc.flushTop, new THREE.LineBasicMaterial({ color: 0xffd27a, depthTest: false }), 11);
-        // a rectangle stub gets handles; its body and edges follow a drag at once
-        if (ghost && fc.flushSolid) addStubHandle(fc.flush, off, previewGroup.children.slice(n0));
-      }
+      else drawSunkStub(fc);
       if (!sunk) return; // sunk: the line itself stays the visible seam and is drawn as well
     }
     if (pathStrokes()) {
@@ -505,7 +580,7 @@ export function renderRegionPreview() {
   if (reg.plan) reg.plan.caps.forEach((cap0, i) => {
     // Inserts are built from the line itself, also when the line sits on a support surface
     const cap = cap0.flush && (capTypeAt(i) === 'insert' || (cap0.flush.sunk && !stubOn(cap0, i))) ? R.withoutFlush(cap0) : cap0;
-    const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(R.capPositions(T, reg.plan, cap), 3)); cg.computeVertexNormals();
+    const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(capInside(T, reg.plan, cap), 3)); cg.computeVertexNormals();
     // While placing, the cut face is drawn visibly above the model so you can see where you click
     const cm = new THREE.Mesh(cg, new THREE.MeshBasicMaterial({ color: 0x2ee59d, transparent: true, opacity: placing ? 0.9 : 0.75, side: THREE.DoubleSide, depthWrite: false, depthTest: !placing }));
     cm.position.copy(off); cm.renderOrder = placing ? 12 : 8; cm.userData.capIdx = i; previewGroup.add(cm);

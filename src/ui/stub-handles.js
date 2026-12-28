@@ -2,7 +2,8 @@
 // width and height, and the round handle beyond the top edge to turn it. They are drawn on a transparent canvas
 // over the 3D view in screen pixels (fixed size at any zoom) while the stub settings are open. During a drag the
 // stub already shown is only moved, stretched or turned (no computation, so it follows the pointer smoothly);
-// on release the exact stub is worked out again and replaces it.
+// on release the exact stub is worked out again in the background and replaces it. Typing a size, turn or offset
+// moves the shown stub the same way at once.
 import * as THREE from 'three';
 import { $, state } from './context.js';
 import { camera, controls, renderer, requestRender } from './scene.js';
@@ -13,6 +14,7 @@ import { tl } from '../i18n.js';
 const R_DOT = 6, GRAB = 11, ROT_GAP = 30; // pixels
 let canvas = null, ctx = null, dirty = false, hover = null;
 let items = []; // per stub: frame, place, offset of the part
+let afterDrag = null; // result of the exact stub that came back during a drag
 const drag = { it: null, kind: '', p0: null, c0: null, w0: 0, h0: 0, rot0: 0, a0: 0 };
 const ray = new THREE.Raycaster();
 
@@ -53,7 +55,7 @@ function handles(it) {
 }
 
 // Called when the preview is cleared
-export function clearStubHandles() { if (!items.length) return; items = []; hover = null; drag.it = null; redraw(); }
+export function clearStubHandles() { afterDrag = null; if (!items.length) return; items = []; hover = null; drag.it = null; redraw(); }
 // Called by the preview for a stub with a rectangle place (S: stub frame and place, off: offset of the part)
 export function addStubHandle(S, off, objs = []) {
   if (!S || !S.place) return;
@@ -64,15 +66,19 @@ export function addStubHandle(S, off, objs = []) {
     const f = shiftFields(S, [S.place.c[0] - S.place.t0[0], S.place.c[1] - S.place.t0[1]]);
     if (f) { $('cutShiftS').value = String(r01(f[0])); $('cutShiftV').value = String(r01(f[1])); }
   }
+  // a value typed while this stub was being worked out is shown at once as well
+  if (items.length === 1) stubFollowFields();
   redraw();
 }
-// Shown stub (body and edges) moved, stretched and turned like the rectangle since the drag began
+// Shown stub (body and edges) moved, stretched and turned from the place it was worked out for to the rectangle
+// now set. Always measured from that place (S.place), never from the start of a drag: a second drag or an edit
+// made before the exact stub has come back would otherwise start from the wrong shape.
 const mF = new THREE.Matrix4(), mL = new THREE.Matrix4(), mT = new THREE.Matrix4();
 function followDrag(it) {
-  const S = it.S, P = it.P, a0 = Math.atan2(P.ax[1], P.ax[0]) + (drag.rot0 * Math.PI) / 180, a1 = Math.atan2(P.ax[1], P.ax[0]) + (P.rot * Math.PI) / 180;
+  const S = it.S, B = S.place, P = it.P, a0 = Math.atan2(B.ax[1], B.ax[0]) + (B.rot * Math.PI) / 180, a1 = Math.atan2(P.ax[1], P.ax[0]) + (P.rot * Math.PI) / 180;
   mF.makeBasis(v3(S.u), v3(S.v), v3(S.w)).setPosition(v3(S.origin));
-  mL.makeTranslation(-drag.c0[0], -drag.c0[1], 0)
-    .premultiply(mT.makeRotationZ(-a0)).premultiply(mT.makeScale(P.w / drag.w0, P.h / drag.h0, 1))
+  mL.makeTranslation(-B.c[0], -B.c[1], 0)
+    .premultiply(mT.makeRotationZ(-a0)).premultiply(mT.makeScale(P.w / B.w, P.h / B.h, 1))
     .premultiply(mT.makeRotationZ(a1)).premultiply(mT.makeTranslation(P.c[0], P.c[1], 0));
   const G = mF.clone().multiply(mL).multiply(mF.clone().invert()).premultiply(mT.makeTranslation(it.off.x, it.off.y, it.off.z));
   for (const o of it.objs) { o.matrixAutoUpdate = false; o.matrix.copy(G); o.matrixWorldNeedsUpdate = true; }
@@ -158,9 +164,37 @@ function shiftFields(S, d) {
   const det = a[0] * b[1] - b[0] * a[1]; if (Math.abs(det) < 1e-6) return null;
   return [(d[0] * b[1] - b[0] * d[1]) / det, (a[0] * d[1] - d[0] * a[1]) / det];
 }
+// Offset in the stub frame for the offset fields (the reverse of shiftFields)
+function fieldShift(S, f) {
+  const second = Math.abs(S.w[2]) > 0.7 ? [0, -1, 0] : [0, 0, 1];
+  const a = [S.u[0], S.v[0]], b = [S.u[0] * second[0] + S.u[1] * second[1] + S.u[2] * second[2], S.v[0] * second[0] + S.v[1] * second[1] + S.v[2] * second[2]];
+  return [f[0] * a[0] + f[1] * b[0], f[0] * a[1] + f[1] * b[1]];
+}
+// Size, turn or offset typed into a field: the shown stub takes it over at once (the exact stub follows). Only
+// what differs from the settings the shown stub was worked out for is taken from the fields, so a stub that had to
+// be made smaller or could not move as far as asked stays as it was worked out.
+export function stubFollowFields() {
+  if (!active() || drag.it) return;
+  const it = items[0], S = it.S, B = S.place, P = it.P, Rq = S.rect || {}, num = (id) => Number($(id).value) || 0;
+  const w = num('cutRectW'), h = num('cutRectH'), rot = num('cutRectRot');
+  const sized = w > 0 && h > 0 && (Math.abs(w - (Rq.w || 0)) > 1e-6 || Math.abs(h - (Rq.h || 0)) > 1e-6);
+  P.w = sized ? Math.max(1, Math.min(200, w)) : B.w; P.h = sized ? Math.max(1, Math.min(200, h)) : B.h;
+  P.rot = Math.abs(rot - (Rq.rot || 0)) > 1e-6 ? rot : B.rot;
+  const d = fieldShift(S, [num('cutShiftS'), num('cutShiftV')]), q = S.shift || [0, 0];
+  // (the fields may also show where a limited offset really took the stub, rounded to 0.1 mm)
+  const asked = B.t0 && Math.hypot(d[0] - q[0], d[1] - q[1]) > 1e-6 && Math.hypot(B.t0[0] + d[0] - B.c[0], B.t0[1] + d[1] - B.c[1]) > 0.08;
+  P.c = asked ? [B.t0[0] + d[0], B.t0[1] + d[1]] : [...B.c];
+  const moved = P.w !== B.w || P.h !== B.h || P.rot !== B.rot || P.c[0] !== B.c[0] || P.c[1] !== B.c[1];
+  if (moved) followDrag(it);
+  else { for (const o of it.objs) { o.matrixAutoUpdate = true; o.matrix.identity(); o.updateMatrix(); } requestRender(); }
+  redraw();
+}
+// A handle is being dragged (a result that comes back meanwhile waits until it is let go)
+export const stubDragging = () => !!drag.it;
+export function whenStubDragEnds(fn) { if (drag.it) afterDrag = fn; else fn(); }
 const r05 = (x) => Math.round(x * 2) / 2, r01 = (x) => Math.round(x * 10) / 10;
-function commit() {
-  const it = drag.it, P = it.P, k = drag.kind;
+function commit(it, k) {
+  const P = it.P;
   if (k === 'move') {
     // the offset of the place where it was let go, from the thickest spot: not added to the old field values,
     // which may ask for more than the stub could follow (an offset that was limited)
@@ -176,6 +210,11 @@ function commit() {
   let rot = Math.round(P.rot); rot = ((rot + 180) % 360 + 360) % 360 - 180;
   $('cutRectRot').value = String(rot);
   $('cutRectW').onchange();
+}
+// Test helper: size the shown stub has now, size it was worked out for, and whether it is shown moved or stretched
+export function stubFollowState() {
+  const it = items[0]; if (!it) return null;
+  return { w: +it.P.w.toFixed(2), h: +it.P.h.toFixed(2), rot: +it.P.rot.toFixed(1), baseW: +it.S.place.w.toFixed(2), baseH: +it.S.place.h.toFixed(2), follows: it.objs.some((o) => !o.matrixAutoUpdate) };
 }
 // Test helper: screen positions of the handles
 export function stubHandleScreens() {
@@ -220,8 +259,11 @@ export function setupStubHandles() {
   const end = () => {
     if (!drag.it) return;
     const moved = drag.it.P.w !== drag.w0 || drag.it.P.h !== drag.h0 || drag.it.P.rot !== drag.rot0 || drag.it.P.c[0] !== drag.c0[0] || drag.it.P.c[1] !== drag.c0[1];
-    if (moved) commit();
+    // a result that came back during the drag is shown only if the drag changed nothing (else it is out of date
+    // and the drag asks for a new one)
+    const later = afterDrag, it = drag.it, kind = drag.kind; afterDrag = null;
     drag.it = null; controls.enabled = true; el.style.cursor = ''; redraw();
+    if (moved) commit(it, kind); else if (later) later();
   };
   el.addEventListener('pointerup', end, true); el.addEventListener('pointercancel', end, true);
 }

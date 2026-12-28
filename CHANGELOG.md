@@ -4,8 +4,36 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-12-28
+
+### Added
+- Error report: a "Report a problem" button in the header (speech bubble with the words; only the symbol in a narrow window; also under Settings › About and next to every error message) opens a short text about the current state: version, system, tool, size of the selected part, the last cut and the latest messages. "Copy to clipboard" puts it where you paste it (GitHub issue, message). The program sends nothing; the text holds no file names, paths or part names. An optional block "To reproduce" adds the numbers of the last cut (points of the line or path, brush strokes, stub and insert settings, view)
+- Path tool: after every cut the program measures how far the cut edge runs from each drawn line and warns from 6 mm; the report contains the measurement
+- Path tool: "See-through" switch (key X) makes the model glassy while the path is edited; points are set and dragged on the surface at the line, through whatever lies in front of it. Points on the far side cannot be grabbed
+- View: new button "Show the whole figure" (top right of the 3D view, also the Home key) zooms out to all parts in one click; viewing direction, selection and tool stay unchanged
+- Exploded view: double-clicking the pull handle switches the direction of that part: automatic, sideways, forwards, upwards, then back to automatic. The choice is per part, can be undone with Ctrl+Z and is saved in the project. Dragging the handle never counts as the first click of a double-click
+
 ### Changed
-- Release workflow starts by itself when a merged pull request changes the version in `package.json`; other changes to `package.json` (such as dependency updates) do not start it. "Run workflow" still works by hand, publishing stays manual, and a version that already has a release, a draft or a tag still stops the run
+- Path tool: the cut follows the drawn lines exactly. Strokes that cannot be laid on the original at the first try are retried with a turned plane instead of making the whole cut snap along triangle edges. After a short pause the coloured area and the lines are recomputed on the full-resolution original in the background, exactly as the cut lays them, so the blue area ends at the line; any edit or cut stops this at once
+- Magic wand "Convert to path": the converted path behaves like a path set by hand (visible points only, straight lines between them, more points where the line bends); on coarse meshes the steps of single triangles no longer each become a point. The status line says that the path is a starting point to check and correct
+- Path editing: recalculating after a point is let go is faster on large models
+- Stub of a straight cut: the shown stub follows a handle drag or a typed value at once; the exact stub is worked out in the background and replaces it. On a large model a stub change takes about 0.3 s instead of 2.3 s
+- Undo (Ctrl+Z) of a cut shows the selection the cut was made from at once instead of working it out again
+- Exploded view: a part held at several places (for example an egg against an arm, a jacket and a base) leaves in a direction that is free at every one of them; a part held by opposing faces (a pupil through the eye into the head) keeps its direction
+- Release workflow: starts by itself when a merged pull request changes the version in `package.json`; other changes to `package.json` (such as dependency updates) do not start it. "Run workflow" still works by hand, publishing stays manual, and a version that already has a release, a draft or a tag still stops the run
+
+### Fixed
+- Cut along the line on a flat base (for example an egg standing on a plinth): the cut face on the base is one even plane again, without fan-shaped triangles, and the edge of the cut part runs straight
+- Path cut from a converted magic wand selection could run up to 12 mm beside the drawn line
+- Cuts no longer leave extra bodies of 0 mm³ on a part; running out of memory in the background calculation now gives a message with what to do instead of the raw error
+- Selection cut next to an air gap (for example a leg inside a boot rim): the cut face no longer spans the gap and leaves a jagged lump; the preview no longer shows a green patch there
+- Stub preview with the brush: a straight cut with a stub below a brush selection now shows the stub in the preview and its handles like every other selection
+- Stub on a narrow line (a thin brush stroke): the wall and the smoothing radius shrink with the line, so a stub of at least 1.4 mm still fits instead of reporting "stub too small"
+- Glassy view while setting a stub or editing a cut: coloured faces turn glassy with the part and come back afterwards
+- Pull handle: right after a cut it no longer disappears when the part is pushed back to its start position; a drag on it never counts as a double-click
+- Exploded view: a cut face that only covers part of a wall is no longer taken for a firm stub axis, which kept a part from choosing a free direction
+- View: the model no longer looks cut open when zooming in very close
+- Error report: the graphics card line is no longer cut in the middle of a word
 
 ## [0.1.0-beta.3] - 2026-12-23
 

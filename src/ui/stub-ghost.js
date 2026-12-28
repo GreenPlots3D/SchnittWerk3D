@@ -4,8 +4,12 @@
 import { $, state } from './context.js';
 import { requestRender } from './scene.js';
 import { rc } from './recut.js';
+import { reg } from './region-tool.js';
 
 let on = false;
+// Path tool "see-through" switch: the whole model stays glassy while it is on (clicks reach through, see path-glass.js)
+export const pathGlass = { on: false };
+export const pathGlassWanted = () => pathGlass.on && state.mode === 'region' && reg.tool === 'path';
 // The glass view is wanted while the stub fine settings are open on a straight cut with a stub
 export function stubGhostWanted() {
   const d = $('cutStubFine');
@@ -27,10 +31,13 @@ function glass(m0) {
 export function setStubGhost(want, keep = null) {
   // (also when off: parts brought back by undo may still carry the glass of the view they were saved in)
   for (const p of state.parts) {
-    const mesh = p.mesh; if (!mesh) continue;
+    if (!p.mesh) continue;
     const glassy = want && !(keep && keep.includes(p));
-    if (glassy && !mesh.userData.preGhost) { mesh.userData.preGhost = mesh.material; mesh.material = Array.isArray(mesh.material) ? mesh.material.map(glass) : glass(mesh.material); }
-    else if (!glassy && mesh.userData.preGhost) { const g = mesh.material; mesh.material = mesh.userData.preGhost; delete mesh.userData.preGhost; for (const x of Array.isArray(g) ? g : [g]) x.dispose(); }
+    // painted faces are separate meshes above the part: they turn glassy with it (else the colour hides the glass)
+    for (const mesh of [p.mesh, ...p.mesh.children.filter((c) => c.userData.paintSlot)]) {
+      if (glassy && !mesh.userData.preGhost) { mesh.userData.preGhost = mesh.material; mesh.material = Array.isArray(mesh.material) ? mesh.material.map(glass) : glass(mesh.material); }
+      else if (!glassy && mesh.userData.preGhost) { const g = mesh.material; mesh.material = mesh.userData.preGhost; delete mesh.userData.preGhost; for (const x of Array.isArray(g) ? g : [g]) x.dispose(); }
+    }
   }
   on = want;
   requestRender();

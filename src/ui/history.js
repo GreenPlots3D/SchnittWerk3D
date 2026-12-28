@@ -1,9 +1,9 @@
 // Undo and redo: edit snapshots, cut entries and cleanup of unused geometry
 import { $, state, status, W, lassoLike } from './context.js';
-import { keepRegion, recomputeRegion, reg, setKeepRegion, syncCutKind, topoOf } from './region-tool.js';
+import { cancelRegionJob, keepRegion, lineOpts, recomputeRegion, reg, setKeepRegion, syncCutKind, topoOf } from './region-tool.js';
 import { jointRestore, jointSnapshot } from './joint-tool.js';
 import { assignConnParams, CONN_TYPES, connParams, connState, effectiveConn, saveConnFields, setConnState, setShownConn, showConnFields, shownConn, updateConnBox } from './connectors.js';
-import { applyExplode, rebuildMeshes } from './view.js';
+import { applyExplode, explodeCache, rebuildMeshes } from './view.js';
 import { renderPartList } from './parts.js';
 import { updatePlanePreview } from './cut-plane.js';
 import { clearSuggestions } from './suggest.js';
@@ -30,7 +30,7 @@ export function snapEdit(label) {
     wandPath: reg.wandPath || null,
     conn: connState || connSnapshot(),
     manual: JSON.parse(JSON.stringify(reg.manual)), planePins: state.planePins ? JSON.parse(JSON.stringify(state.planePins)) : null,
-    joint: jointSnapshot(), names: state.parts.map((p) => p.name),
+    joint: jointSnapshot(), names: state.parts.map((p) => p.name), dirModes: state.parts.map((p) => p.dirMode || 0),
   };
 }
 // Manual offsets are not part of ordinary undo steps (moving a part is not a step). Only "back to place" steps carry
@@ -55,6 +55,7 @@ export function pushConnEdit() { if (!connBurst) pushEdit(tl('Verbinder-Einstell
 function restoreEdit(s) {
   restoring = true;
   try {
+    if (s.dirModes && s.dirModes.length === state.parts.length && s.dirModes.some((m, i) => m !== (state.parts[i].dirMode || 0))) { s.dirModes.forEach((m, i) => { state.parts[i].dirMode = m; }); explodeCache.key = null; applyExplode(); updatePlanePreview(); }
     if (s.names && s.names.length === state.parts.length && s.names.some((n, i) => n !== state.parts[i].name)) { s.names.forEach((n, i) => { state.parts[i].name = n; }); renderPartList(); }
     for (const [id, v] of Object.entries(s.conn.f)) if ($(id)) $(id).value = v;
     syncCutKind();
@@ -79,13 +80,32 @@ function restoreEdit(s) {
     if (s.mode === 'joint') { jointRestore(s.joint); }
     else if (!part || s.mode !== 'region') { reg.sel = reg.lab = reg.plan = null; renderRegionPanel(); updatePlanePreview(); }
     else if (lassoLike(s.tool) && reg.lasso.pts.length && !reg.ops.length) { reg.sel = reg.lab = reg.plan = null; renderRegionPanel(); updatePlanePreview(); }
-    else if (reg.ops.length || reg.seeds.length) recomputeRegion();
+    else if (reg.ops.length || reg.seeds.length) { if (!reuseRegion(s.region, part)) recomputeRegion(); }
     else { reg.sel = reg.lab = reg.plan = null; renderRegionPanel(); updatePlanePreview(); }
     restoreOffs(s.offs);
     updateHint();
   } finally { restoring = false; }
 }
-export function snapCut(label) { return { kind: 'cut', label, parts: state.parts.slice(), dowels: state.dowels.slice(), selected: state.selected, nextColor: state.nextColor, edit: snapEdit(label) }; }
+export function snapCut(label) {
+  const edit = snapEdit(label), region = regionResult();
+  // only the newest cut keeps its worked-out selection (a large model's plan holds copies of its mesh)
+  if (region) { for (const h of state.history) if (h.kind === 'cut' && h.edit.region) delete h.edit.region; edit.region = region; }
+  return { kind: 'cut', label, parts: state.parts.slice(), dowels: state.dowels.slice(), selected: state.selected, nextColor: state.nextColor, edit };
+}
+// The selection worked out for the part about to be cut, kept with the cut step: undoing the cut shows it again at
+// once instead of working it out anew (several seconds on a large model)
+function regionResult() {
+  const part = state.parts[reg.partIdx];
+  if (state.mode !== 'region' || !part || !part.topo || !reg.plan || reg.pending || reg.paint) return null;
+  return { part, topo: part.topo, sel: reg.sel, lab: reg.lab, plan: reg.plan, wandBase: reg.wandBase || null, key: JSON.stringify(lineOpts()) };
+}
+function reuseRegion(r, part) {
+  if (!r || r.part !== part || part.topo !== r.topo || reg.paint || JSON.stringify(lineOpts()) !== r.key) return false;
+  cancelRegionJob();
+  reg.sel = r.sel; reg.lab = r.lab; reg.plan = r.plan; reg.wandBase = r.wandBase;
+  renderRegionPanel(); updatePlanePreview();
+  return true;
+}
 function applyEntry(h) {
   if (h.kind === 'cut') {
     clearSuggestions();

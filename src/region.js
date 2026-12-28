@@ -698,7 +698,9 @@ export function planRegionCut(T0, lab, opts = {}) {
   const iters = opts.smoothLine ?? 6;
   // Lines drawn with the path tool: their vertices are laid exactly onto the straight strokes between the points
   // set by hand and stay there (no smoothing)
-  let pinned = opts.paths && opts.paths.length ? snapToPaths(T0, T, vn, loops, opts.paths) : null;
+  // With an exact line (already laid on the surface) a vertex may only move a small fraction of an edge onto its
+  // stroke plane and is not held back from smoothing: large moves onto nearly grazing planes pull the edge off the line
+  let pinned = opts.paths && opts.paths.length ? snapToPaths(T0, T, vn, loops, opts.paths, opts.exactLine ? 0.25 : Infinity) : null;
   // Brush strokes: their real round edge instead of the staircase of whole triangles
   if (opts.brushes && opts.brushes.length) {
     const bm = snapToBrush(T0, T, vn, loops, opts.brushes, pinned);
@@ -957,7 +959,34 @@ export function splitAlongPaths(T, paths) {
         }
         return null;
       };
+      // length of a section and its largest distance from the chord, to tell a section that took another branch of the surface
+      const wayStat = (w) => { let t = 0, q = a, side = 0; for (const c of w.cs) { const x = add(P(c.p), mul(sub(P(c.q), P(c.p)), c.u)), u = Math.max(0, Math.min(1, dot(sub(x, a), ab) / (L2 || 1e-30))); side = Math.max(side, len(sub(x, add(a, mul(ab, u))))); t += len(sub(x, q)); q = x; } return { len: t + len(sub(B.x, q)), side }; };
+      const tight = (m) => m.len <= 1.4 * len(ab) + (T.refLen || 0) && m.side <= 0.25 * len(ab) + 0.5 * (T.refLen || 0);
+      const longWay = (m) => m.len > 2.0 * len(ab) + (T.refLen || 0) && m.side > 0.7 * len(ab) + (T.refLen || 0);
+      // Planes through both end points (turned about the chord, the upright one first): the section that reaches the other end by
+      // the shortest way. Without a reference section only short ways close to the chord count, with one (orig) any way that is
+      // not a detour and shorter than that.
+      const turnedWay = (orig) => {
+        const ax = norm(ab), o = orig ? wayStat(orig) : null;
+        const fnrm = (q) => { const x = P(T.tri[q * 3]), y = P(T.tri[q * 3 + 1]), z = P(T.tri[q * 3 + 2]); return norm(cross(sub(y, x), sub(z, x))); };
+        const planes = [norm(cross(ab, add(fnrm(A.f), fnrm(B.f))))];
+        if (len(ab) <= 16 * (T.refLen || 0) || orig) for (const deg of [10, -10, 20, -20, 35, -35, 50, -50, 70, -70, 90]) { const cs = Math.cos((deg * Math.PI) / 180), sn2 = Math.sin((deg * Math.PI) / 180); planes.push(add(mul(nr, cs), mul(cross(ax, nr), sn2))); }
+        let best = null, bestL = Infinity;
+        for (const nn of planes) {
+          if (len(nn) < 0.5) continue;
+          const w = walk(nn, true) || walk(nn, false); if (!w) continue;
+          const m = wayStat(w);
+          if (m.len < bestL && (orig ? !longWay(m) && m.len < o.len : tight(m))) { bestL = m.len; best = w; }
+        }
+        return best;
+      };
       let r = walk(nr, true);
+      if (r && longWay(wayStat(r))) {
+        // the view plane reached the other end by a long detour (probably around a fold): look for a plane that connects the
+        // two points by a short way; none: the section stays as it is
+        const alt = turnedWay(r);
+        if (alt) r = alt;
+      }
       if (!r) {
         // The section of the view plane does not connect the two points (the line crosses a depth jump): bridge
         // them along the section of a plane through both points that stands upright on the surface
@@ -965,6 +994,7 @@ export function splitAlongPaths(T, paths) {
         const sn = add(fn(A.f), fn(B.f)), nr2 = norm(cross(ab, sn));
         if (len(nr2) > 0.5) r = walk(nr2, true) || walk(nr2, false);
       }
+      if (!r) r = turnedWay(null);
       if (!r) {
         // Still no connected section (e.g. the stroke runs over a sharp rim): only this stroke follows the
         // triangle edges between the two points, the rest of the line stays exact
@@ -1193,32 +1223,33 @@ function lineMover(T0, T, loops) {
   };
   return { put, moved };
 }
-function snapToPaths(T0, T, vn, loops, paths) {
+function snapToPaths(T0, T, vn, loops, paths, stepFrac = Infinity) {
   const planes = pathPlanes(paths);
   if (!planes.length) return null;
   const { put: tryPut, moved } = lineMover(T0, T, loops);
-  const tol = Math.max(2 * (T0.refLen || 0.5), 0.02);
+  const tol = Math.max(2 * (T0.refLen || 0.5), 0.02), maxStep = stepFrac * (T0.refLen || 0.5);
   let rest = [];
+  const small = (v, q) => Math.hypot(q[0] - T0.pos[v * 3], q[1] - T0.pos[v * 3 + 1], q[2] - T0.pos[v * 3 + 2]) <= maxStep;
   const P = (v) => [T0.pos[v * 3], T0.pos[v * 3 + 1], T0.pos[v * 3 + 2]];
   for (const loop of loops) for (const v of loop) {
     const p = P(v), { pl: best, d: bd } = nearestPlane(planes, p);
     if (!best || bd > tol) continue;
     const q = ontoPathPlane(p, [vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]], best.a, best.n);
-    if (!q) continue;
+    if (!q || !small(v, q)) continue;
     if (tryPut(v, q) < 1) rest.push([v, best]);
   }
   // Vertices that could not go all the way: try again once their neighbours have moved
   for (let pass = 0; pass < 3 && rest.length; pass++) {
-    rest = rest.filter(([v, pl]) => { const q = ontoPathPlane([T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]], [vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]], pl.a, pl.n); return q && tryPut(v, q) < 1; });
+    rest = rest.filter(([v, pl]) => { const q = ontoPathPlane([T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]], [vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]], pl.a, pl.n); return q && small(v, q) && tryPut(v, q) < 1; });
   }
   // The points set by hand: exact corners of the line
   const r2 = Math.pow(3 * (T0.refLen || 0.5), 2);
   for (const path of paths) for (const c of path.pts) {
     let bv = -1, bd = r2;
     for (const loop of loops) for (const v of loop) { const d = sub(P(v), c), dd = dot(d, d); if (dd < bd) { bd = dd; bv = v; } }
-    if (bv >= 0) tryPut(bv, c);
+    if (bv >= 0 && small(bv, c)) tryPut(bv, c);
   }
-  return moved;
+  return stepFrac < Infinity ? null : moved;
 }
 // Brush strokes as a signed distance: each stroke is a chain of capsules of radius r through its brush points,
 // exactly as brushOnFine paints it on the original. Negative inside the painted area, positive outside; erasing
@@ -1638,7 +1669,24 @@ function fitSupport(T, P, lab, loop, side, info) {
     nm = norm(add(fr.w, add(mul(fr.u, -coef[1]), mul(fr.v, -coef[2]))));
     inl = inl.filter((f, i) => res[i] < Math.max(4 * med, 0.02));
   }
-  const p2 = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
+  // The faces of a ring around the line pin a quadric down poorly: its curvature terms are mostly noise there and
+  // grow into millimetres when the surface is continued under the detail. If a plane explains the ring about as
+  // well, the support is flat (a base, a table top).
+  {
+    const A3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b3 = [0, 0, 0];
+    for (const f of inl) { const [x, y, z] = local(f), w = T.area[f], r = [1, x, y]; for (let i = 0; i < 3; i++) { b3[i] += w * r[i] * z; for (let j = 0; j < 3; j++) A3[i][j] += w * r[i] * r[j]; } }
+    const pl = solveSym(A3, b3);
+    if (pl) {
+      const rp = inl.map((f) => { const [x, y, z] = local(f); return z - (pl[0] + pl[1] * x + pl[2] * y); });
+      const rmsP = Math.sqrt(rp.reduce((a, r) => a + r * r, 0) / rp.length);
+      if (rmsP <= Math.max(1.6 * rms, 0.025)) { coef = [pl[0], pl[1], pl[2], 0, 0, 0]; rms = rmsP; }
+    }
+  }
+  const p2raw = P.map((p) => { const d = sub(p, c); return [dot(d, fr.u), dot(d, fr.v)]; });
+  // A line that folds over itself seen along the normal (a hook where it leaves the surface) is replaced by its
+  // outer rim, like the straight cut does, instead of giving up on the support surface
+  const p2 = isSimple(p2raw) ? p2raw : outerRim(p2raw);
+  if (!p2) { info.why = 'outline'; return null; }
   // The support must surround the line (seen along its normal) and lie outside it: a small selected patch is no
   // support for the rest of the model
   const bins = new Uint8Array(24); let aIn = 0, aAll = 0;
@@ -1647,7 +1695,7 @@ function fitSupport(T, P, lab, loop, side, info) {
     aAll += T.area[f]; if (pip2(p2, x, y)) aIn += T.area[f];
   }
   const cover = bins.reduce((s, x) => s + x, 0);
-  const hl = P.map((p, i) => dot(sub(p, c), fr.w) - qf(coef, p2[i][0], p2[i][1]));
+  const hl = P.map((p, i) => dot(sub(p, c), fr.w) - qf(coef, p2raw[i][0], p2raw[i][1]));
   const hs = hl.slice().sort((a, b2) => a - b2), hMed = hs[n >> 1];
   Object.assign(info, { rms, cover, inside: aIn / (aAll || 1), hMin: hs[0], hMed, hMax: hs[n - 1], D });
   if (!isSimple(p2)) { info.why = 'outline'; return null; }
@@ -1657,12 +1705,28 @@ function fitSupport(T, P, lab, loop, side, info) {
   if (hMed < -0.05 || hs[Math.floor(n * 0.05)] < -Math.max(0.3, 0.02 * D)) { info.why = 'below'; return null; }
   if (hs[n - 1] > Math.max(3, D)) { info.why = 'high'; return null; }
   const eps = Math.max(0.03, 2.5 * rms), margin = Math.min(4, Math.max(1.5, 0.12 * D));
+  coef = flattenQuadric(coef, p2, D);
   // grip: how far beyond the line support material may move to the detail. Only the smoothing of the line
   // (about one edge length) needs room here; with the full margin, a strip of the surrounding surface up to the
   // next crease or a neighbouring cut face would be cut out along with the detail.
   let seg = 0; for (let i = 0; i < n; i++) seg += len(sub(P[(i + 1) % n], P[i]));
   const grip = Math.min(margin, Math.max(2 * eps, (1.5 * seg) / n));
   return { u: fr.u, v: fr.v, w: fr.w, origin: c, coef, rms, D, eps, margin, grip, hMin: hs[0], hMax: hs[n - 1], p2, supportIsB: side === 0 };
+}
+// A support surface that is flat within the noise of a real model (a base, a table top) becomes an exact plane:
+// the cap is then one planar face, shaded evenly, instead of a faceted surface with sub-0.1 mm steps that show
+// as streaks. The quadric stays where the surface is really curved. Least-squares plane over the footprint.
+function flattenQuadric(coef, p2, D) {
+  if (Math.abs(coef[3]) + Math.abs(coef[4]) + Math.abs(coef[5]) === 0) return coef;
+  const xs = p2.map((q) => q[0]), ys = p2.map((q) => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), N = 14, pts = [];
+  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const x = x0 + ((x1 - x0) * i) / N, y = y0 + ((y1 - y0) * j) / N; if (pip2(p2, x, y)) pts.push([x, y, qf(coef, x, y)]); }
+  for (const q of p2) pts.push([q[0], q[1], qf(coef, q[0], q[1])]);
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+  for (const [x, y, z] of pts) { const r = [1, x, y]; for (let i = 0; i < 3; i++) { b[i] += r[i] * z; for (let j = 0; j < 3; j++) A[i][j] += r[i] * r[j]; } }
+  const pl = solveSym(A, b); if (!pl) return coef;
+  let dev = 0; for (const [x, y, z] of pts) dev = Math.max(dev, Math.abs(z - (pl[0] + pl[1] * x + pl[2] * y)));
+  return dev <= Math.min(0.15, Math.max(0.03, 0.0015 * D)) ? [pl[0], pl[1], pl[2], 0, 0, 0] : coef;
 }
 // Support surface for a separation line (either side may be the support), or null
 export function findSupport(T, P, lab, loop, info = {}) {
@@ -1731,7 +1795,7 @@ function flushSplit(A, B, S, capPts) {
     return [lo, hi]; };
   // Only a thin layer between the surface and the line changes sides: a piece that reaches further (a strand of
   // hair continuing under a small line, cut into a square post by the column) stays where it was
-  const slack = Math.max(0.2, 2 * S.eps);
+  const slack = Math.max(0.2, 2 * S.eps, 0.1 * Math.max(0, S.hMax));
   const inLayer = (m, isUp) => { const [lo, hi] = span(m); return isUp ? hi <= Math.max(0, S.hMax) + slack : lo >= Math.min(0, S.hMin) - slack; };
   const sortOut = (M, isUp) => { const keep = [], back = []; for (const p of M.decompose()) { if (p.volume() < 1e-4) { p.delete(); continue; } (touches(p) && inLayer(p, isUp) ? keep : back).push(p); } M.delete(); return { keep, back }; };
   const U1 = sortOut(up, true), D1 = sortOut(down, false);
@@ -1973,6 +2037,16 @@ function stubOutline(S, inset = 0, base = null, full = false) {
 }
 // Wall left round the stub inside the rest
 const stubWall = (S) => Math.max(0.6, Math.min(1.2, 0.04 * S.D));
+// Narrow lines (a thin brush stroke): the wall and the smoothing radius shrink so that a stub of at least
+// STUB_MIN_WIDTH still fits inside the line; wide lines keep the full wall. outline: cross-section of the line.
+const STUB_MIN_WIDTH = 1.4, STUB_MIN_WALL = 0.5;
+function stubFit(S, outline) {
+  const wall = stubWall(S), t = thickestSpot(outline);
+  const w = t ? Math.max(STUB_MIN_WALL, Math.min(wall, t.r - STUB_MIN_WIDTH / 2)) : wall;
+  // opening radius: at most what the free width left inside the wall allows
+  const free = t ? Math.max(0.1, t.r - w) : Infinity;
+  return { wall: w, open: (r) => Math.min(r, 0.9 * free) };
+}
 // Largest deviation (mm) when thinning the stub outline. The outline comes from slices of the model, so it has a
 // vertex at every triangle edge it crosses, often only hundredths of a millimetre apart; extruded, such an outline
 // gives side walls and an end face made of thousands of needle triangles. Far below what a printer resolves.
@@ -1991,7 +2065,7 @@ function stubMainPiece(cs) {
 // makes it where the rest is solid all round), as polygons or null
 function stubBase(S) {
   const want = topOutline(S); if (!want) return null;
-  const full = topOutline(S, true), inner = full.offset(-stubWall(S), 'Round', 2, 24); full.delete();
+  const full = topOutline(S, true), inner = full.offset(-stubFit(S, full).wall, 'Round', 2, 24); full.delete();
   const b = inner.intersect(want); inner.delete(); want.delete();
   return stubMainPiece(b);
 }
@@ -2163,6 +2237,14 @@ function underCapSolid(S, capPts, base, step, lift = UNDER_CAP_LIFT) {
 // are applied about the thickest spot of that area, so the stub sits in the middle of the material that can hold
 // it. solid: the model around the line (both sides of the cut). Returns polygons or null if no place is left.
 function stubPlace(S, solid, capPts) {
+  const inner = stubArea(S, solid, capPts);
+  if (!inner) { S.shiftLimited = false; S.rectLimited = false; S.place = null; return null; }
+  return stubPlaceIn(S, inner);
+}
+// The area where the middle of the stub wall may run (inside the line, clear of hollows, a wall away from every
+// surface), in the stub frame; null if there is none. Depends only on the line, the stub frame and its length,
+// not on the size, shape or offset of the stub.
+function stubArea(S, solid, capPts) {
   const { u, v, w, origin: c } = S;
   // the space below the cap itself, without the overlap into the selected part (only the rest is tested)
   const U0 = underCapSolid(S, capPts, lineOutline(S), underCapStep(S), -0.05);
@@ -2190,9 +2272,14 @@ function stubPlace(S, solid, capPts) {
   }
   // the hole outlines run along the outline of the line in places: zero-width remains would stop the offset
   { const a2 = area.simplify(0.01); area.delete(); area = a2; }
-  const in0 = area.offset(-stubWall(S), 'Round', 2, 24); area.delete();
+  const fit = stubFit(S, area), in0 = area.offset(-fit.wall, 'Round', 2, 24); area.delete();
   // opened (spikes and thin tongues removed): stays inside the allowed area
-  const in1 = in0.offset(-calm, 'Round', 2, 24), inner = in1.offset(calm, 'Round', 2, 24); in0.delete(); in1.delete();
+  const calmOpen = fit.open(calm);
+  const in1 = in0.offset(-calmOpen, 'Round', 2, 24), inner = in1.offset(calmOpen, 'Round', 2, 24); in0.delete(); in1.delete();
+  return inner;
+}
+// The stub outline within that area: size, shape and offset as set (inner is used up)
+function stubPlaceIn(S, inner) {
   let best = null; for (const p of inner.decompose()) { if (!best || p.area() > best.area()) { if (best) best.delete(); best = p; } else p.delete(); }
   S.shiftLimited = false; S.rectLimited = false; S.place = null;
   if (S.rect && S.at && S.at.oval !== undefined && S.at.oval !== !!S.rect.oval) S.at = null;
@@ -2283,17 +2370,46 @@ function featureEdges(m, deg = 30) {
 }
 // The stub as the cut will make it, computed on the working mesh around the line, for the preview: outline
 // polygons, triangles and edges; { base: null } if no stub fits; undefined if it cannot be computed.
-function previewStub(S, T0, capPts) {
-  let U = null, near = null, M = null;
+// The space below the cap and the allowed area of a stub for the preview are kept for the last few lines and stub
+// frames: a change of size, shape or offset alone (every drag of a handle) then only places the stub again.
+const STUB_AREA_KEEP = 3, stubAreas = [];
+const STUB_AREA_SKIP = new Set(['rect', 'shift', 'size', 'round', 'at', 'place', 'shiftLimited', 'rectLimited', 'tooSmall', 'steep']);
+function previewArea(S, T0, capPts) {
+  let cs = 0; for (const q of capPts) cs += q[0] * 1.3 + q[1] * 1.7 + q[2] * 1.1;
+  const key = JSON.stringify(S, (k, x) => (STUB_AREA_SKIP.has(k) ? undefined : x)) + '|' + capPts.length + '|' + cs;
+  const hit = stubAreas.find((e) => e.T0 === T0 && e.key === key);
+  if (hit) return hit;
+  const e = { T0, key, U: null, inner: null, none: false };
+  let near = null;
   try {
-    U = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
-    if (U === NO_ROOM) { U = null; return { base: null }; }
-    if (!U) return undefined;
-    const bb = U.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
-    const cb = clipToBox(T0.pos, T0.tri, box, { pos: T0.pos, tri: T0.tri });
-    if (!cb.near.tri.length) return undefined;
-    near = new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: cb.near.pos, triVerts: cb.near.tri }));
-    const base = stubPlace(S, near, capPts); if (!base) return { base: null };
+    const U = underCapSolid(S, capPts, lineOutline(S), underCapStep(S));
+    if (U === NO_ROOM) e.none = true;
+    else if (!U) return undefined;
+    else {
+      e.U = U;
+      const bb = U.boundingBox(), box = bbGrow({ min: Array.from(bb.min), max: Array.from(bb.max) }, 1);
+      const cb = clipToBox(T0.pos, T0.tri, box, { pos: T0.pos, tri: T0.tri });
+      if (!cb.near.tri.length) { U.delete(); return undefined; }
+      near = new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: cb.near.pos, triVerts: cb.near.tri }));
+      e.inner = stubArea(S, near, capPts);
+    }
+  } catch (err) { if (e.U) e.U.delete(); throw err; }
+  finally { if (near) near.delete(); }
+  stubAreas.unshift(e);
+  while (stubAreas.length > STUB_AREA_KEEP) { const x = stubAreas.pop(); if (x.U) x.U.delete(); if (x.inner) x.inner.delete(); }
+  return e;
+}
+function previewStub(S, T0, capPts) {
+  let M = null;
+  try {
+    const A = previewArea(S, T0, capPts);
+    if (!A) return undefined;
+    if (A.none) return { base: null };
+    const U = A.U;
+    // (the kept area is copied: placing the stub uses its area up)
+    const base = A.inner ? stubPlaceIn(S, A.inner.translate([0, 0])) : null;
+    if (!A.inner) { S.shiftLimited = false; S.rectLimited = false; S.place = null; }
+    if (!base) return { base: null };
     const P = stubSolid(S, 0, base); if (!P) return { base: null };
     M = P.intersect(U); P.delete();
     if (M.isEmpty()) return { base: null };
@@ -2307,7 +2423,7 @@ function previewStub(S, T0, capPts) {
     }
     return { base, tris, edges: featureEdges(M) };
   } catch (e) { return undefined; }
-  finally { if (U) U.delete(); if (near) near.delete(); if (M) M.delete(); }
+  finally { if (M) M.delete(); }
 }
 function planeSplit(A, B, S, capPts, tol, body) {
   S.tooSmall = false; S.steep = false;
@@ -2362,13 +2478,19 @@ function attachSupport(T0, plan, opts = {}) {
   let maxD = 0;
   for (const cap of plan.caps) {
     const P = cap.loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]);
-    const S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
+    let S = opts.face === 'plane' ? planeSurface(P, (cap.pf || cap).normal, opts) : findSupport(T0, P, plan.lab, cap.loop);
     cap.noStub = !S && opts.face === 'plane'; cap.flatNoStub = false;
     if (!S) continue;
     if (S.rect && opts.stubAt) S.at = stubAtFor(S, opts.stubAt);
     // An almost flat line with no depth needs no stub (it would only be a ragged recess a fraction of a millimetre
     // deep): the cut face follows the line there
-    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) { cap.flatNoStub = true; continue; }
+    if (S.sunk && S.hMax < Math.max(0.8, 0.04 * S.D)) {
+      // The cut face of an almost flat line goes flush with the surface around it instead of following the
+      // line, which on a scanned or generated surface is a ragged strip of triangle-sized steps
+      const F = opts.face === 'plane' ? findSupport(T0, P, plan.lab, cap.loop) : null;
+      if (!F) { cap.flatNoStub = true; continue; }
+      S = F;
+    }
     // Frame for connectors: the support surface at the middle of the line, normal into the selection
     const intoA = S.supportIsB ? S.w : mul(S.w, -1), v2 = S.supportIsB ? S.v : mul(S.v, -1);
     const center = onSupport(S, S.origin);
@@ -2407,6 +2529,184 @@ export function capPositions(T0, plan, cap) {
   const P = (v) => v < plan.extra.base ? [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]] : plan.extra.list[v - plan.extra.base];
   for (const t of cap.tris) for (const v of t) out.push(...P(v));
   return new Float32Array(out);
+}
+
+// Where the cap over a line leaves the model. A cap spans its line like a soap film; when the line runs over a
+// groove or along a gap (a boot rim around a leg), the film can cross that air and the selected part would get a
+// lid of material that was never there. Returns the cap triangles whose centre lies outside the model by more
+// than tol (mm): their area (mm²), the largest depth (mm), their bounding box, their indices in capPositions and one
+// box per triangle, or null when the cap stays inside.
+// Only the triangles of the model below and above the cap are tested (a vertical ray, odd crossings = inside).
+// Spots count from tol on; a cap counts as leaving the model only once some spot lies CAP_OUT_MIN or more outside.
+// Thinner overhangs (a fold of the surface such as an eyelid, bridged by the cap) are kept: trimming them is slow
+// and mostly cuts a strip of the selection off, which then has to stay anyway.
+// With withHide only { keep } is returned: the cap as the preview shows it (see previewHide).
+const CAP_OUT_TOL = 0.05, CAP_OUT_MIN = 1.0;
+export function capOutsideBody(plan, cap, tol = CAP_OUT_TOL, withHide = false) {
+  const T = plan.T, P = T.pos, I = T.tri, nT = I.length / 3;
+  const C = capPositions(null, plan, cap), nC = C.length / 9;
+  if (!nC) return null;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < C.length; i += 3) for (let k = 0; k < 3; k++) { if (C[i + k] < lo[k]) lo[k] = C[i + k]; if (C[i + k] > hi[k]) hi[k] = C[i + k]; }
+  // triangles of the model in the column above and below the cap
+  const sub = [];
+  for (let t = 0; t < nT; t++) {
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    if (Math.max(P[a], P[b], P[c]) < lo[0] || Math.min(P[a], P[b], P[c]) > hi[0] || Math.max(P[a + 1], P[b + 1], P[c + 1]) < lo[1] || Math.min(P[a + 1], P[b + 1], P[c + 1]) > hi[1]) continue;
+    sub.push(t);
+  }
+  if (!sub.length) return null;
+  const G = Math.max(4, Math.min(256, Math.ceil(Math.sqrt(sub.length / 4))));
+  const sx = (hi[0] - lo[0]) / G || 1, sy = (hi[1] - lo[1]) / G || 1;
+  const cell = (x, y) => [Math.min(G - 1, Math.max(0, Math.floor((x - lo[0]) / sx))), Math.min(G - 1, Math.max(0, Math.floor((y - lo[1]) / sy)))];
+  const cnt = new Uint32Array(G * G + 1);
+  const span = (t) => { const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3; const p = cell(Math.min(P[a], P[b], P[c]), Math.min(P[a + 1], P[b + 1], P[c + 1])), q = cell(Math.max(P[a], P[b], P[c]), Math.max(P[a + 1], P[b + 1], P[c + 1])); return [p[0], q[0], p[1], q[1]]; };
+  for (const t of sub) { const [i0, i1, j0, j1] = span(t); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cnt[j * G + i + 1]++; }
+  for (let c = 0; c < G * G; c++) cnt[c + 1] += cnt[c];
+  const fill = cnt.slice(0, G * G), list = new Uint32Array(cnt[G * G]);
+  for (const t of sub) { const [i0, i1, j0, j1] = span(t); for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) list[fill[j * G + i]++] = t; }
+  // a slightly skewed point so that the ray never runs exactly through an edge or a vertex of the model
+  const inside = (x0, y0, z) => {
+    const x = x0 + sx * 1.234e-5, y = y0 + sy * 2.345e-5, [i, j] = cell(x, y), c = j * G + i; let n = 0;
+    // nearest crossing above or below (vertical distance to the surface): an upper bound of the true distance
+    inside.dz = Infinity;
+    for (let q = cnt[c]; q < cnt[c + 1]; q++) {
+      const t = list[q], a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, d = I[t * 3 + 2] * 3;
+      const ax = P[a] - x, ay = P[a + 1] - y, bx = P[b] - x, by = P[b + 1] - y, cx = P[d] - x, cy = P[d + 1] - y;
+      const w0 = bx * cy - by * cx, w1 = cx * ay - cy * ax, w2 = ax * by - ay * bx;
+      if (!((w0 > 0 && w1 > 0 && w2 > 0) || (w0 < 0 && w1 < 0 && w2 < 0))) continue;
+      const zc = (w0 * P[a + 2] + w1 * P[b + 2] + w2 * P[d + 2]) / (w0 + w1 + w2);
+      if (zc > z) n++;
+      if (Math.abs(zc - z) < inside.dz) inside.dz = Math.abs(zc - z);
+    }
+    return n % 2 === 1;
+  };
+  const outs = [];
+  for (let f = 0; f < nC; f++) {
+    const o = f * 9, m = [0, 1, 2].map((k) => (C[o + k] + C[o + 3 + k] + C[o + 6 + k]) / 3);
+    if (!inside(m[0], m[1], m[2])) outs.push(f);
+  }
+  if (withHide) return { keep: previewHide(C, nC, inside, sub, T, tol) };
+  if (!outs.length) return null;
+  // depth: distance to the nearest model triangle, found through a hash of the triangles near the cap
+  const H = 1.5, key = (i, j, k) => (i * 73856093) ^ (j * 19349663) ^ (k * 83492791), hash = new Map();
+  // only the triangles within reach of the spots outside
+  const olo = [Infinity, Infinity, Infinity], ohi = [-Infinity, -Infinity, -Infinity];
+  for (const f of outs) for (let s = 0; s < 9; s += 3) for (let k = 0; k < 3; k++) { const x = C[f * 9 + s + k]; if (x < olo[k]) olo[k] = x; if (x > ohi[k]) ohi[k] = x; }
+  for (let k = 0; k < 3; k++) { olo[k] -= 2 * H; ohi[k] += 2 * H; }
+  for (const t of sub) {
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    let far = false;
+    for (let k = 0; k < 3 && !far; k++) far = Math.max(P[a + k], P[b + k], P[c + k]) < olo[k] || Math.min(P[a + k], P[b + k], P[c + k]) > ohi[k];
+    if (far) continue;
+    const mn = [0, 1, 2].map((k) => Math.floor(Math.min(P[a + k], P[b + k], P[c + k]) / H)), mx = [0, 1, 2].map((k) => Math.floor(Math.max(P[a + k], P[b + k], P[c + k]) / H));
+    for (let i = mn[0]; i <= mx[0]; i++) for (let j = mn[1]; j <= mx[1]; j++) for (let k = mn[2]; k <= mx[2]; k++) { const h = key(i, j, k); let l = hash.get(h); if (!l) hash.set(h, (l = [])); l.push(t); }
+  }
+  const near = (m, r) => {
+    const ci = m.map((x) => Math.floor(x / H)), seen = new Set();
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      const l = hash.get(key(ci[0] + i, ci[1] + j, ci[2] + k)); if (!l) continue;
+      for (const t of l) {
+        if (seen.has(t)) continue; seen.add(t);
+        const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+        const q = closestOnTri(m, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[c], P[c + 1], P[c + 2]]);
+        if (q && q.d < r) return true;
+      }
+    }
+    return false;
+  };
+  // first only whether any spot lies CAP_OUT_MIN or more outside (stops at the first triangle closer than that)
+  const cen = (f) => [0, 1, 2].map((k) => (C[f * 9 + k] + C[f * 9 + 3 + k] + C[f * 9 + 6 + k]) / 3);
+  if (!outs.some((f) => !near(cen(f), CAP_OUT_MIN))) return null;
+  let area = 0, depth = 0; const blo = [Infinity, Infinity, Infinity], bhi = [-Infinity, -Infinity, -Infinity], tris = [], boxes = [];
+  for (const f of outs) {
+    const o = f * 9, m = [0, 1, 2].map((k) => (C[o + k] + C[o + 3 + k] + C[o + 6 + k]) / 3);
+    const ci = m.map((x) => Math.floor(x / H));
+    let d2 = Infinity; const seen = new Set();
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      const l = hash.get(key(ci[0] + i, ci[1] + j, ci[2] + k)); if (!l) continue;
+      for (const t of l) {
+        if (seen.has(t)) continue; seen.add(t);
+        const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+        const q = closestOnTri(m, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[c], P[c + 1], P[c + 2]]);
+        if (q && q.d * q.d < d2) d2 = q.d * q.d;
+      }
+    }
+    // nothing within reach: deeper than the hash reaches
+    const d = Math.min(Math.sqrt(d2), H);
+    if (d <= tol) continue;
+    const u = [C[o + 3] - C[o], C[o + 4] - C[o + 1], C[o + 5] - C[o + 2]], v = [C[o + 6] - C[o], C[o + 7] - C[o + 1], C[o + 8] - C[o + 2]];
+    area += 0.5 * len(cross(u, v)); depth = Math.max(depth, d); tris.push(f);
+    const tl0 = [Infinity, Infinity, Infinity], th0 = [-Infinity, -Infinity, -Infinity];
+    for (let s = 0; s < 9; s += 3) for (let k = 0; k < 3; k++) { const x = C[o + s + k]; blo[k] = Math.min(blo[k], x); bhi[k] = Math.max(bhi[k], x); tl0[k] = Math.min(tl0[k], x); th0[k] = Math.max(th0[k], x); }
+    boxes.push({ min: tl0, max: th0 });
+  }
+  if (!(depth >= CAP_OUT_MIN)) return null;
+  return { area, depth, box: { min: blo, max: bhi }, tris, boxes };
+}
+// The cap as the preview shows it (positions, 9 per triangle): everything that lies outside the model by more than
+// tol is left out, however little, also where the cut keeps a thin bridge (under CAP_OUT_MIN; it lies inside the gap
+// and is not seen on the part). A piece counts as outside when its centre, a corner or the middle of an edge lies
+// outside. "Outside" is the parity test plus a check that no model triangle lies within tol (points on the
+// line sit on the surface and can fall either way); that check only looks at the cells around each point.
+function previewHide(C, nC, inside, sub, T, tol) {
+  // cells about two triangles wide: few triangles per cell, and a point looks at one cell or a few
+  const P = T.pos, I = T.tri, H = Math.max(4 * tol, 2 * (T.refLen || 0.5));
+  const key = (i, j, k) => (i * 73856093) ^ (j * 19349663) ^ (k * 83492791);
+  // the hash of model triangles is built on first use: a cap with nothing outside needs none
+  let hash = null;
+  const build = () => {
+    hash = new Map();
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < C.length; i += 3) for (let k = 0; k < 3; k++) { if (C[i + k] < lo[k]) lo[k] = C[i + k]; if (C[i + k] > hi[k]) hi[k] = C[i + k]; }
+    for (const t of sub) {
+      const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+      let far = false;
+      for (let k = 0; k < 3 && !far; k++) far = Math.max(P[a + k], P[b + k], P[c + k]) < lo[k] - H || Math.min(P[a + k], P[b + k], P[c + k]) > hi[k] + H;
+      if (far) continue;
+      const mn = [0, 1, 2].map((k) => Math.floor(Math.min(P[a + k], P[b + k], P[c + k]) / H)), mx = [0, 1, 2].map((k) => Math.floor(Math.max(P[a + k], P[b + k], P[c + k]) / H));
+      for (let i = mn[0]; i <= mx[0]; i++) for (let j = mn[1]; j <= mx[1]; j++) for (let k = mn[2]; k <= mx[2]; k++) { const h = key(i, j, k); let l = hash.get(h); if (!l) hash.set(h, (l = [])); l.push(t); }
+    }
+  };
+  const near = (x, y, z) => {
+    if (!hash) build();
+    const m = [x, y, z];
+    // only the cells the ball of radius tol around the point reaches (mostly just one)
+    const c0 = m.map((v) => Math.floor((v - tol) / H)), c1 = m.map((v) => Math.floor((v + tol) / H));
+    for (let i = c0[0]; i <= c1[0]; i++) for (let j = c0[1]; j <= c1[1]; j++) for (let k = c0[2]; k <= c1[2]; k++) {
+      const l = hash.get(key(i, j, k)); if (!l) continue;
+      for (const t of l) {
+        const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+        const q = closestOnTri(m, [P[a], P[a + 1], P[a + 2]], [P[b], P[b + 1], P[b + 2]], [P[c], P[c + 1], P[c + 2]]);
+        if (q && q.d <= tol) return true;
+      }
+    }
+    return false;
+  };
+  // a surface crossed within tol straight above or below is near for sure: the slower search is not needed then
+  const out = (x, y, z) => !inside(x, y, z) && inside.dz > tol && !near(x, y, z);
+  // A cap triangle (often 2 mm and more) can lie inside the model for the most part and reach into a gap with one
+  // corner: such triangles are split into quarters, up to four times, and the pieces reaching outside are left out
+  // (what of them lies inside the model is hidden by the model anyway)
+  const keep = [];
+  const tri = (a, b, c, level) => {
+    const mab = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], mbc = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2, (b[2] + c[2]) / 2], mca = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2, (c[2] + a[2]) / 2];
+    const m = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
+    const pts = [a, b, c, mab, mbc, mca, m], o = pts.map((q) => out(q[0], q[1], q[2]));
+    const nOut = o.reduce((n, x) => n + x, 0);
+    if (!nOut) { keep.push(...a, ...b, ...c); return; }
+    if (level === 0) return;
+    if (nOut === 7) return;
+    tri(a, mab, mca, level - 1); tri(mab, b, mbc, level - 1); tri(mca, mbc, c, level - 1); tri(mab, mbc, mca, level - 1);
+  };
+  // split down to pieces of about PREVIEW_PIECE mm (small triangles of a fine model are taken as they are)
+  const PREVIEW_PIECE = 0.25;
+  for (let f = 0; f < nC; f++) {
+    const o = f * 9, a = [C[o], C[o + 1], C[o + 2]], b = [C[o + 3], C[o + 4], C[o + 5]], c = [C[o + 6], C[o + 7], C[o + 8]];
+    const e = Math.max(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), Math.hypot(b[0] - c[0], b[1] - c[1], b[2] - c[2]), Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]));
+    tri(a, b, c, Math.max(0, Math.min(4, Math.ceil(Math.log2(e / PREVIEW_PIECE)))));
+  }
+  return Float32Array.from(keep);
 }
 
 // Largest circle within the cap (centre + radius), in plane coordinates
@@ -2502,7 +2802,9 @@ function regionCutRun(body, T0, plan, capOpts, conn) {
   try {
     let A, B;
     try { A = manifoldFromMesh(ab.a); B = manifoldFromMesh(ab.b); } catch (e) { throw lineError(e); }
-    const ctx = { A, B, body: bodyM, T: plan.T, plan, capOpts, conn, notes: [], pinsTotal: 0, dowelProto: null, stubs: 0, holds: [] };
+    // a plain cap that leaves the model (see capOutsideBody) is trimmed to the body like the local path does
+    const leaves = plan.caps.some((c, i) => !(capOpts[i] && capOpts[i].type === 'insert') && capOutsideBody(plan, withoutFlush(c)));
+    const ctx = { A, B, body: bodyM, T: plan.T, plan, capOpts, conn, notes: [], pinsTotal: 0, dowelProto: null, stubs: 0, holds: [], leaves };
     const all = plan.caps.map((c, i) => i);
     regionCapsFlush(ctx, all);
     regionCapsMain(ctx, all);
@@ -2617,7 +2919,7 @@ function regionCapsFlush(ctx, idxs) {
 // stays clear of the window sides, which the parts and the body share.
 const HOLLOW_MIN = 1e-3; // mm³: smaller pieces outside the body are boolean noise along shared faces
 function keepWithinBody(ctx, win) {
-  if (!HOLLOW.check) return;
+  if (!HOLLOW.check && !ctx.leaves) return;
   const body = rawM(ctx.body), ab = rawM(ctx.A).boundingBox();
   let lo = ab.min.map((v) => v - 1), hi = ab.max.map((v) => v + 1);
   if (win) { lo = lo.map((v, k) => Math.max(v, win.min[k] + 0.05)); hi = hi.map((v, k) => Math.min(v, win.max[k] - 0.05)); }
@@ -2801,6 +3103,15 @@ function localRegionCut(body, plan, capOpts, conn, ab) {
   const PV = (v) => v < plan.extra.base ? [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]] : plan.extra.list[v - plan.extra.base];
   const insPre = plan.caps.map((cap, i) => (capOpts[i] && capOpts[i].type === 'insert' ? insertGeom(T, plan, cap, capOpts[i]) : null));
   const wins = [];
+  // Spots where the cap over a line leaves the model: trimmed to the model after the windows (see trimToBody)
+  const trims = [];
+  plan.caps.forEach((cap, i) => {
+    if (capOpts[i] && capOpts[i].type === 'insert') return;
+    // a line with a stub gets a window below, where a model cut before is kept within its body anyway
+    if (HOLLOW.check && cap.flush) return;
+    const out = capOutsideBody(plan, withoutFlush(cap));
+    if (out) for (const b of out.boxes) trims.push(bbGrow(b, Math.max(1, 2 * out.depth)));
+  });
   try {
     plan.caps.forEach((cap, i) => {
       const o = capOpts[i] || { type: 'flat' };
@@ -2829,8 +3140,9 @@ function localRegionCut(body, plan, capOpts, conn, ab) {
     const finish = (mesh) => new MeshArrays(mesh.pos, mesh.tri);
     if (!wins.length) {
       // No boolean at all: the parts are exactly the faces of each side plus the cap
-      const Bs = splitLooseArrays(ab.b), A2 = dropSliversArrays(ab.a);
-      return { parts: [finish(Bs[0]), finish(A2), ...Bs.slice(1).map(finish)], dowel: null, pinsTotal: 0, notes: [], restPieces: Bs.length };
+      const t = trimToBody(ab.a, ab.b, trims, T);
+      const Bs = splitLooseArrays(t.B), A2 = dropSliversArrays(t.A);
+      return { parts: [finish(dropCrumbs(Bs[0])), finish(dropCrumbs(A2)), ...Bs.slice(1).map((x) => finish(dropCrumbs(x)))], dowel: null, pinsTotal: 0, notes: [], restPieces: Bs.length };
     }
     const volA0 = meshVolume(ab.a.pos, ab.a.tri), volB0 = meshVolume(ab.b.pos, ab.b.tri);
     const bodyArr = body instanceof W.Manifold ? arraysOf(body) : body.getMesh ? arraysOf(body) : body;
@@ -2865,10 +3177,56 @@ function localRegionCut(body, plan, capOpts, conn, ab) {
       } finally { ctx.A.delete(); ctx.B.delete(); bodyL.delete(); ctx.holds.forEach((h) => h.delete()); }
       curA = { pos: cA.pos, tri: cA.outer }; curB = { pos: cB.pos, tri: cB.outer };
     }
-    const A = stitch(curA.pos, curA.tri, piecesA), B = stitch(curB.pos, curB.tri, piecesB);
+    const { A, B } = trimToBody(stitch(curA.pos, curA.tri, piecesA), stitch(curB.pos, curB.tri, piecesB), trims, T);
     const Bs = splitLooseArrays(B), A2 = dropSliversArrays(A);
-    return { parts: [finish(Bs[0]), finish(A2), ...Bs.slice(1).map(finish)], dowel: null, pinsTotal: 0, notes: sortNotes(notes), stubs, restPieces: Bs.length };
+    return { parts: [finish(dropCrumbs(Bs[0])), finish(dropCrumbs(A2)), ...Bs.slice(1).map((x) => finish(dropCrumbs(x)))], dowel: null, pinsTotal: 0, notes: sortNotes(notes), stubs, restPieces: Bs.length };
   } finally { insPre.forEach((g) => { if (g) { try { g.pr.ins.m.delete(); } catch (e) { /* already freed by insertCut */ } try { g.pr.pocket.m.delete(); } catch (e) { /* already freed */ } } }); }
+}
+// Boxes closer than this (mm) are trimmed together: every box costs a pass over the whole meshes
+const TRIM_JOIN = 4;
+// Number of separate bodies of a closed mesh, crumbs under 0.1 mm³ (boolean noise along shared faces) not counted
+function pieceCount(M) { const m = manifoldFromMesh(M), pcs = m.decompose(); const n = pcs.filter((q) => Math.abs(q.volume()) > 0.1).length; pcs.forEach((q) => q.delete()); m.delete(); return n; }
+// Both sides trimmed to the model in small boxes around the given spots (where a cap leaves the model). The model
+// is the faces of both sides together, exactly the surface the parts are made of. Outside the boxes nothing changes.
+function trimToBody(A, B, boxes, T) {
+  const merged = [];
+  for (const b of boxes) {
+    let m = b;
+    for (let again = true; again;) {
+      again = false;
+      for (let i = merged.length - 1; i >= 0; i--) if (bbHit(bbGrow(merged[i], TRIM_JOIN), m)) { m = bbUnion(merged[i], m); merged.splice(i, 1); again = true; }
+    }
+    merged.push(m);
+  }
+  const body = { pos: T.pos, tri: T.tri };
+  let nA = 0;
+  const mk = (c) => { if (!c.near.tri.length) return null; try { return new W.Manifold(new W.Mesh({ numProp: 3, vertProperties: c.near.pos, triVerts: c.near.tri })); } catch (e) { throw new LocalMiss('trim ' + (e.code || e.message)); } };
+  for (const box0 of merged) {
+    // a surface folding through itself at a box side makes that box unusable: try larger ones
+    let done = false, why = '';
+    for (const g of [0, 0.7, 1.9, 3.7]) {
+      const box = g ? bbGrow(box0, g) : box0;
+      let cA, cB, cb, mA = null, mB = null, mBody = null;
+      try { cA = clipToBox(A.pos, A.tri, box, A); cB = clipToBox(B.pos, B.tri, box, B); cb = clipToBox(body.pos, body.tri, box, body); mA = mk(cA); mB = mk(cB); mBody = mk(cb); }
+      catch (e) { [mA, mB, mBody].forEach((x) => x && x.delete()); if (!(e instanceof LocalMiss)) throw e; why = e.message; continue; }
+      const inner = bbGrow(box, -1e-3);
+      if (!mA || !mB || !mBody) { [mA, mB, mBody].forEach((x) => x && x.delete()); done = true; break; }
+      const ctx = { A: new Loc(mA, inner, 0), B: new Loc(mB, inner, 0), body: new Loc(mBody, inner, 0), leaves: true };
+      try {
+        keepWithinBody(ctx, inner);
+        const A2 = stitch(cA.pos, cA.outer, [{ clip: cA, mesh: ctx.A.m.getMesh() }]), B2 = stitch(cB.pos, cB.outer, [{ clip: cB, mesh: ctx.B.m.getMesh() }]);
+        // a trim that cuts a strip of the selected side off (an overhang the cap bridged, e.g. an eyelid) is left out:
+        // the strip belongs to the selection and would come out loose
+        const n2 = pieceCount(A2); if (!nA) nA = pieceCount(A);
+        if (n2 <= nA) { A = A2; B = B2; nA = n2; }
+        done = true;
+      } catch (e) { if (!(e instanceof LocalMiss)) throw e; why = e.message; }
+      finally { ctx.A.delete(); ctx.B.delete(); ctx.body.delete(); }
+      if (done) break;
+    }
+    if (!done) throw new LocalMiss('trim: ' + why);
+  }
+  return { A, B };
 }
 // The face arrays of one side must close up along the cap (every edge at a cap vertex meets exactly one opposite
 // edge), as the Manifold built from them would require. The rest of the faces comes from a closed mesh.
@@ -2910,6 +3268,32 @@ function subMesh(mesh, triLists) {
     tri[o++] = r;
   }
   return { pos: pos.slice(0, nv * 3), tri };
+}
+// Zero-volume crumbs: a shell can hang on the rest of a part through a neck narrower than the solid kernel's
+// merge tolerance. The mesh looks like one piece, the kernel splits it into the part and 0 mm³ bodies, which
+// then show up in the next boolean or export. Only meshes that hold such tiny triangle edges are checked, the
+// check builds the solid once. Crumbs go, pieces of real volume stay (the mesh is then left as it is).
+const NECK_EDGE = 1e-5;
+function hasNeck(mesh) {
+  const p = mesh.pos, tri = mesh.tri, lim = NECK_EDGE * NECK_EDGE;
+  for (let t = 0; t < tri.length; t += 3) for (let k = 0; k < 3; k++) {
+    const u = tri[t + k] * 3, v = tri[t + (k + 1) % 3] * 3, dx = p[u] - p[v], dy = p[u + 1] - p[v + 1], dz = p[u + 2] - p[v + 2];
+    if (dx * dx + dy * dy + dz * dz < lim) return true;
+  }
+  return false;
+}
+function dropCrumbs(mesh) {
+  if (!hasNeck(mesh)) return mesh;
+  let m = null, pcs = [];
+  try {
+    m = manifoldFromMesh(mesh); pcs = m.decompose();
+    if (pcs.length < 2) return mesh;
+    const vols = pcs.map((q) => q.volume()), tot = vols.reduce((a, b) => a + Math.max(0, b), 0);
+    const keep = pcs.filter((q, i) => vols[i] > Math.max(1e-3, tot * 1e-4));
+    if (keep.length !== 1) return mesh;
+    const r = arraysOf(keep[0]);
+    return { pos: Float32Array.from(r.pos), tri: Uint32Array.from(r.tri) };
+  } catch (e) { return mesh; } finally { pcs.forEach((q) => q.delete()); if (m) m.delete(); }
 }
 function splitLooseArrays(M) {
   const pcs = piecesOf(M);
@@ -3490,14 +3874,20 @@ function untangleLabels(T, lab, caps) {
     const polys = cs.toPolygons(); cs.delete();
     if (!polys.length) continue;
     const pip = (x, y) => { let inside = false; for (const poly of polys) for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1]; if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside; } return inside; };
-    // Band around the line (spatial grid of the line points)
+    // Band around the line (spatial grid of the line points). A face is in the band when a line point lies closer
+    // than `band` to its centre; only faces inside the line's bounding box (grown by the band) can be, so the
+    // others are skipped without a lookup. Cells are keyed by one number (grid index inside the box).
     const band = Math.max(1, refLen * 5);
-    const grid = new Map(); const key = (x, y, z) => `${Math.floor(x / band)},${Math.floor(y / band)},${Math.floor(z / band)}`;
-    for (const vtx of cap.loop) { const k = key(T.pos[vtx * 3], T.pos[vtx * 3 + 1], T.pos[vtx * 3 + 2]); let L = grid.get(k); if (!L) grid.set(k, (L = [])); L.push(vtx); }
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const vtx of cap.loop) for (let k = 0; k < 3; k++) { const x = T.pos[vtx * 3 + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+    const c0 = lo.map((x) => Math.floor(x / band) - 2), n3 = [0, 1, 2].map((k) => Math.floor(hi[k] / band) - Math.floor(lo[k] / band) + 5);
+    const gkey = (ix, iy, iz) => (ix - c0[0]) + n3[0] * ((iy - c0[1]) + n3[1] * (iz - c0[2]));
+    const grid = new Map();
+    for (const vtx of cap.loop) { const k = gkey(Math.floor(T.pos[vtx * 3] / band), Math.floor(T.pos[vtx * 3 + 1] / band), Math.floor(T.pos[vtx * 3 + 2] / band)); let L = grid.get(k); if (!L) grid.set(k, (L = [])); L.push(vtx); }
     const near = (p) => {
       const ix = Math.floor(p[0] / band), iy = Math.floor(p[1] / band), iz = Math.floor(p[2] / band);
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) {
-        const L = grid.get(`${ix + a},${iy + b},${iz + d}`); if (!L) continue;
+        const L = grid.get(gkey(ix + a, iy + b, iz + d)); if (!L) continue;
         for (const vtx of L) if (Math.hypot(T.pos[vtx * 3] - p[0], T.pos[vtx * 3 + 1] - p[1], T.pos[vtx * 3 + 2] - p[2]) < band) return true;
       }
       return false;
@@ -3505,7 +3895,9 @@ function untangleLabels(T, lab, caps) {
     const bandFaces = [], ins = [];
     let agree = 0, disagree = 0;
     for (let f = 0; f < T.nT; f++) {
-      const p = [T.cen[f * 3], T.cen[f * 3 + 1], T.cen[f * 3 + 2]];
+      const px = T.cen[f * 3], py = T.cen[f * 3 + 1], pz = T.cen[f * 3 + 2];
+      if (px < lo[0] - band || px > hi[0] + band || py < lo[1] - band || py > hi[1] + band || pz < lo[2] - band || pz > hi[2] + band) continue;
+      const p = [px, py, pz];
       if (!near(p)) continue;
       const d = sub(p, c); const inside = pip(dot(d, u), dot(d, v));
       bandFaces.push(f); ins.push(inside);
@@ -4175,6 +4567,7 @@ export function buildInsideGrid(P, I) {
 // the stretches between corners are smoothed with their ends held fixed, every point stays within maxDev of the
 // original line and is laid back onto the surface.
 // o.sigma: smoothing length (mm), o.maxDev: largest shift (mm), o.cornerDeg: bend that counts as a corner,
+// o.cornerScale: corners are measured over this many smoothing lengths (default 1),
 // o.fixed: points that must stay where they are (set by hand). Returns { dense, normals, corners, fixed, dev }
 // with corners and fixed as indices into dense.
 export function smoothContour(T, P, o = {}) {
@@ -4194,7 +4587,7 @@ export function smoothContour(T, P, o = {}) {
     } }
   const wrap = (i) => ((i % N) + N) % N, at = (i) => Q[wrap(i)];
   // corners: bend between the chords over one smoothing length before and after, local maxima only
-  const k = Math.max(2, Math.round(Math.max(sigma, 2 * h) / h)), bend = new Float64Array(N);
+  const k = Math.max(2, Math.round(Math.max(sigma * (o.cornerScale || 1), 2 * h) / h)), bend = new Float64Array(N);
   for (let i = 0; i < N; i++) { const a = norm(sub(at(i), at(i - k))), b = norm(sub(at(i + k), at(i))); bend[i] = Math.acos(Math.max(-1, Math.min(1, dot(a, b)))) * 180 / Math.PI; }
   const corners = [];
   for (let i = 0; i < N; i++) {
@@ -4239,10 +4632,39 @@ export function curvePoint(a, b, c, d, t, sharpB = false, sharpC = false) {
   const B1 = L(A1, A2, t0, t2), B2 = L(A2, A3, t1, t3);
   return L(B1, B2, t1, t2);
 }
+// Smoothing settings from the slider (0..100, 50 = default) and the size of the line
+// The smoothing length grows with the mesh edge (on a short line at most a twentieth of its length): on a coarse
+// mesh the selection border has steps of single triangles, and a shorter smoothing would keep each step as a
+// corner. On such meshes corners are measured over two smoothing lengths for the same reason.
+export function wandPathOpts(strength, perim, refLen) {
+  const s0 = Math.min(Math.max(1.0, 1.5 * refLen), Math.max(0.02 * perim, Math.min(1.5 * refLen, 0.05 * perim)));
+  const sigma = (strength / 50) * s0;
+  return { sigma, maxDev: 0.8 * sigma + 0.5 * refLen, cornerDeg: 60, cornerScale: 1.5 * refLen > 1 ? 2 : 1, tol: Math.max(0.12 * s0, 0.4 * refLen) };
+}
+// Most points per converted line
+const WAND_MAX_PTS = 240;
+// Largest gap between a straight stroke and the smoothed line, as a share of the smoothing tolerance
+const WAND_CHORD_TOL = 0.5;
+// Points of a path converted from a separation line P (magic wand "In Pfad umwandeln"): the line smoothed, then
+// the fewest points whose straight strokes stay within the tolerance; points closer than 1.5 mesh edges are thinned
+// out where the strokes still fit. On coarse meshes (1.5 mesh edges over 1 mm) the smoothing grows with the mesh,
+// corners are judged over a longer stretch and the thinning may use the full tolerance, so the steps of single
+// triangles do not each become a point; on finer meshes the conversion stays practically as it was. fixed: points
+// that must stay (set by hand). Returns { c, an } (smoothContour, contourAnchors) or null.
+export function wandPathLine(T, P, strength, fixed = []) {
+  let perim = 0; for (let i = 0; i < P.length; i++) perim += len(sub(P[(i + 1) % P.length], P[i]));
+  const r = T.refLen || 0.5, o = wandPathOpts(strength, perim, r);
+  const c = smoothContour(T, P, { ...o, fixed }); if (!c) return null;
+  const an = contourAnchors(c, WAND_CHORD_TOL * o.tol, WAND_MAX_PTS, true, { gap: 1.5 * r, tol: (1.5 * r > 1 ? 1 : WAND_CHORD_TOL) * o.tol });
+  return { c, an };
+}
 // The fewest anchors whose curve stays within tol of the smooth line: corners and held points are always
 // anchors; then the point of the largest gap is added until every stretch fits. Returns sorted indices into dense
 // and the set of sharp ones.
-export function contourAnchors(c, tol, maxN = 80) {
+// chord: the path between two anchors is a straight stroke (no curve through the neighbours), so anchors are
+// added until every stroke stays within tol of the line. merge { gap, tol }: then anchors closer than gap are
+// thinned out where the stroke over them stays within tol (chord only)
+export function contourAnchors(c, tol, maxN = 80, chord = false, merge = null) {
   const D = c.dense, N = D.length, sharp = new Set(c.corners), keep = new Set([...c.corners, ...c.fixed]);
   if (keep.size < 4) { const k0 = keep.size ? Math.min(...keep) : 0; for (let j = 0; j < 4; j++) keep.add((k0 + Math.round((j * N) / 4)) % N); }
   const minGap = Math.max(2, Math.floor(N / (4 * maxN)));
@@ -4255,7 +4677,7 @@ export function contourAnchors(c, tol, maxN = 80) {
       const pa = D[ia], pb = D[i0], pc = D[i1 % N], pd = D[id];
       // curve samples, then for every dense point the distance along the surface to the sampled curve
       const S = []; const ns = Math.min(64, Math.max(8, span));
-      for (let s = 0; s <= ns; s++) S.push(curvePoint(pa, pb, pc, pd, s / ns, sharp.has(i0), sharp.has(i1 % N)));
+      for (let s = 0; s <= ns; s++) S.push(chord ? add(pb, mul(sub(pc, pb), s / ns)) : curvePoint(pa, pb, pc, pd, s / ns, sharp.has(i0), sharp.has(i1 % N)));
       for (let i = i0 + minGap; i <= i1 - minGap; i++) {
         const p = D[i % N], nn = c.normals[i % N]; let bd = Infinity;
         for (let s = 0; s < ns; s++) bd = Math.min(bd, gapAlongSurface(p, S[s], S[s + 1], nn));
@@ -4265,7 +4687,27 @@ export function contourAnchors(c, tol, maxN = 80) {
     if (!worst || keep.size >= maxN) break;
     keep.add(worst.i);
   }
-  return { idx: [...keep].sort((x, y) => x - y), sharp };
+  let idx = [...keep].sort((x, y) => x - y);
+  if (merge && chord) idx = mergeAnchors(D, idx, new Set(c.fixed), merge.gap, merge.tol);
+  return { idx, sharp };
+}
+// Anchors closer than gap are thinned out, closest pair first: an anchor goes when the straight stroke over it
+// still stays within tol of the line. Held points stay. On a coarse mesh the line keeps steps of single triangles
+// that would otherwise each get an anchor.
+function mergeAnchors(D, idx, held, gap, tol) {
+  const N = D.length;
+  const fits = (i0, i1) => { const span = (((i1 - i0) % N) + N) % N; for (let k = 1; k < span; k++) if (gapAlongSurface(D[(i0 + k) % N], D[i0], D[i1], null) > tol) return false; return true; };
+  for (;;) {
+    const m = idx.length; if (m <= 4) return idx;
+    let best = -1, bd = Infinity;
+    for (let j = 0; j < m; j++) {
+      if (held.has(idx[j])) continue;
+      const prev = idx[(j - 1 + m) % m], next = idx[(j + 1) % m], d = Math.min(len(sub(D[idx[j]], D[prev])), len(sub(D[idx[j]], D[next])));
+      if (d < gap && d < bd && fits(prev, next)) { bd = d; best = j; }
+    }
+    if (best < 0) return idx;
+    idx = idx.filter((_, k) => k !== best);
+  }
 }
 function gapAlongSurface(p, a, b, n) {
   const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(p, a), ab) / (dot(ab, ab) || 1e-30)));
