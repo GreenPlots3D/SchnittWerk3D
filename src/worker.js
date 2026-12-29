@@ -16,6 +16,7 @@ import { jointLocal, jointRemoveLocal, initLocalJoint, LocalMiss } from './local
 import { clipToBox } from './boxclip.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { parse3MF } from './threemf.js';
 import { tl, tlNum } from './i18n.js';
 
 let W = null;
@@ -831,12 +832,15 @@ function jointSuggestJob(d) {
 }
 
 // Multiple bodies: each becomes its own part. The triangle budget is split by size.
-function multiImport(bodies, maxTri, nTri) {
+// tolerant: a body that cannot be repaired is reported as failed instead of stopping the whole import
+function multiImport(bodies, maxTri, nTri, tolerant = false) {
   const out = [], tr = [];
   bodies.forEach((soup, i) => {
     const n = soup.length / 9;
     say(tl('Prüfe Körper {i} von {n} ({tri} Dreiecke) …', { i: i + 1, n: bodies.length, tri: tlNum(n) }));
-    let m = C.manifoldFromTriangles(soup);
+    let m;
+    if (tolerant) { try { m = C.manifoldFromTriangles(soup); } catch { out.push({ failed: true }); return; } }
+    else m = C.manifoldFromTriangles(soup);
     const repair = m.repairReport || null, original = m.numTri();
     const budget = maxTri > 0 ? Math.max(30000, Math.round(maxTri * n / nTri)) : 0;
     let hi = null;
@@ -850,6 +854,7 @@ function multiImport(bodies, maxTri, nTri) {
     tr.push(r.pos.buffer, r.tri.buffer); if (hi) tr.push(hi.pos.buffer, hi.tri.buffer);
     out.push(r);
   });
+  if (tolerant && out.every((r) => r.failed)) throw new Error(tl('Kein Teil der Datei ließ sich lesen. Bitte vorher im Slicer oder in 3D Builder reparieren.'));
   postMessage({ type: 'done', bodies: out, original: nTri }, tr);
 }
 
@@ -1047,10 +1052,26 @@ onmessage = async ({ data }) => {
     if (data.job === 'outline' || data.job === 'contourPreview') { contourViewJob(data); return; }
     if (data.job === 'bedPoses') { const t0 = performance.now(); const r = B.bedPoses(data.pos, data.tri, { bed: data.bed, cuts: data.cuts, max: data.max || 5 }); postMessage({ type: 'done', ...r, ms: Math.round(performance.now() - t0) }); return; }
     if (data.job === 'orient') { const t0 = performance.now(); const cands = C.orientCandidates(data.pos, data.tri); postMessage({ type: 'done', cands, ms: Math.round(performance.now() - t0) }); return; }
+    // 3MF in two steps so the window can ask how to open it in between: read the objects, then check/simplify them
+    if (data.job === 'parse3mf') {
+      say(tl('Lese {name} …', { name: data.name }));
+      const r = parse3MF(data.buf);
+      postMessage({ type: 'done', items: r.items, skipped: r.skipped }, r.items.map((x) => x.soup.buffer));
+      return;
+    }
     const { buf, ext, scale, maxTri, name } = data;
-    say(tl('Lese {name} …', { name }));
-    let soup;
-    if (ext === 'stl') { try { soup = new STLLoader().parse(buf).getAttribute('position').array; } catch { throw new Error(tl('Die STL-Datei ist beschädigt und lässt sich nicht lesen.')); } }
+    let soup, split = data.split;
+    if (data.soups) {
+      // objects of a 3MF: scaled here, then one part each (keepParts) or merged into one model
+      const soups = data.soups;
+      if (scale !== 1) for (const a of soups) for (let i = 0; i < a.length; i++) a[i] *= scale;
+      const total = soups.reduce((q, a) => q + a.length / 9, 0);
+      if (data.keepParts) { multiImport(soups, maxTri, total, true); return; }
+      soup = new Float32Array(soups.reduce((q, a) => q + a.length, 0)); let off = 0; for (const a of soups) { soup.set(a, off); off += a.length; }
+      split = false;
+    } else say(tl('Lese {name} …', { name }));
+    if (data.soups) { /* ready */ }
+    else if (ext === 'stl') { try { soup = new STLLoader().parse(buf).getAttribute('position').array; } catch { throw new Error(tl('Die STL-Datei ist beschädigt und lässt sich nicht lesen.')); } }
     else if (ext === 'obj') {
       const obj = new OBJLoader().parse(new TextDecoder().decode(buf));
       obj.updateMatrixWorld(true);
@@ -1059,9 +1080,9 @@ onmessage = async ({ data }) => {
       const n = chunks.reduce((s, c) => s + c.length, 0);
       soup = new Float32Array(n); let off = 0; for (const c of chunks) { soup.set(c, off); off += c.length; }
     } else throw new Error(tl('Dateityp im Hintergrund nicht unterstützt'));
-    if (scale !== 1) for (let i = 0; i < soup.length; i++) soup[i] *= scale;
+    if (scale !== 1 && !data.soups) for (let i = 0; i < soup.length; i++) soup[i] *= scale;
     const nTri = soup.length / 9;
-    if (data.split !== false) {
+    if (split !== false) {
       say(tl('Suche getrennte Körper ({n} Dreiecke) …', { n: tlNum(nTri) }));
       const sp = C.splitBodies(soup);
       if (sp.bodies.length > 1) { multiImport(sp.bodies, maxTri, nTri); return; }

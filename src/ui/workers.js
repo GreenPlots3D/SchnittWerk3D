@@ -98,6 +98,15 @@ export const workerCallSeams = seamsW.call;
 // Exact preview of a selection on the original: its own worker, ended at once by the next edit
 export const workerCallPreview = previewW.call, cancelPreviewJobs = previewW.cancel;
 export const workerCallChecks = checks.call, cancelCheckJobs = checks.cancel;
+// 3MF: read the objects in the background (soups come back as transferred arrays), then import chosen objects
+export function parse3mfInWorker(buf, name) {
+  if (!getWorker()) return null;
+  return workerCall({ job: 'parse3mf', buf, name }, [buf], { recycle: true });
+}
+export function importSoupsInWorker(soups, keepParts) {
+  if (!getWorker()) return null;
+  return workerCall({ soups, keepParts, scale: Number($('scale').value) || 1, maxTri: maxTriSetting() }, soups.map((a) => a.buffer), { recycle: true });
+}
 export function importInWorker(buf, ext, name) {
   if (!getWorker()) return null;
   return workerCall({ buf, ext, name, scale: Number($('scale').value) || 1, maxTri: maxTriSetting(), split: $('splitBodies').checked }, [buf], { recycle: true });

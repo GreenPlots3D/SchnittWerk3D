@@ -1,9 +1,8 @@
 // Loading models: STL, OBJ, 3MF, STEP, repair messages, scaling and the demo model
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { zipTooLarge } from '../ziplimit.js';
-import { readSlicerMeta } from './threemf-meta.js';
+import { parse3MF } from '../threemf.js';
 import * as C from '../core.js';
 import { $, busy, fmt, reportError, safeFileName, state, status, W } from './context.js';
 import { clearRegion } from './region-tool.js';
@@ -14,7 +13,7 @@ import { setModel, setModelParts } from './parts.js';
 import { loadProject } from './project.js';
 import { clearSuggestions } from './suggest.js';
 import { refreshAll } from './modes.js';
-import { importInWorker } from './workers.js';
+import { importInWorker, importSoupsInWorker, parse3mfInWorker } from './workers.js';
 import { tl, tln, tlNum } from '../i18n.js';
 
 // Short report of the automatic repair
@@ -165,54 +164,19 @@ function joinChunks(chunks) {
 }
 
 // ---------- 3MF: the objects of the file become parts ----------
-// One entry per object of the file (build item): name, colour and triangles with the placement applied. Settings
-// files of Bambu Studio / OrcaSlicer / PrusaSlicer add names and filament colours and mark helper bodies
-// (modifiers, negative bodies, blockers), which are left out. skipped counts the left-out helper bodies.
-function threeMFObjects(buf) {
-  if (zipTooLarge(new Uint8Array(buf))) throw new Error(tl('Die Datei würde entpackt unrealistisch groß und wird nicht geöffnet (beschädigt oder manipuliert).'));
-  const root = new ThreeMFLoader().parse(buf);
-  root.updateMatrixWorld(true);
-  const sm = readSlicerMeta(buf), items = []; let skipped = 0;
-  const arrayOf = (o) => { let g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld); if (g.index) g = g.toNonIndexed(); return g.getAttribute('position').array; };
-  root.children.forEach((node, idx) => {
-    const meshes = []; node.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    const so = sm && sm.objs.get(sm.ids[idx]);
-    let arrays = meshes.map(arrayOf), keepParts = null;
-    if (so && so.parts.length) {
-      if (so.parts[0].first !== undefined) {
-        // PrusaSlicer: one mesh, the parts are triangle ranges
-        if (arrays.length === 1 && so.parts.every((p) => p.last < arrays[0].length / 9)) {
-          const a = arrays[0]; keepParts = so.parts.filter((p) => p.keep);
-          arrays = keepParts.map((p) => a.subarray(p.first * 9, (p.last + 1) * 9));
-          skipped += so.parts.length - keepParts.length;
-        }
-      } else if (so.parts.length === meshes.length) {
-        // Bambu Studio / OrcaSlicer: one mesh per part, in the order of the settings file
-        keepParts = so.parts.filter((p) => p.keep);
-        arrays = arrays.filter((_, j) => so.parts[j].keep);
-        skipped += so.parts.length - keepParts.length;
-      }
-    }
-    const soup = joinChunks(arrays);
-    if (soup.length < 9) return;
-    let name = String((so && so.name) || node.name || '').trim(), colour = null, most = 0;
-    if (!name) for (const o of meshes) if (!name) name = String(o.name || '').trim();
-    // the colour of the file's own material, unless it is the loader's stand-in or colours sit on the vertices
-    for (const o of meshes) {
-      const mat = Array.isArray(o.material) ? null : o.material, n = o.geometry.getAttribute('position').count;
-      if (mat && mat.color && !mat.vertexColors && !mat.map && mat.name !== ThreeMFLoader.DEFAULT_MATERIAL_NAME && n > most) { colour = mat.color.getHex(); most = n; }
-    }
-    // otherwise the slicer's filament colour of the object's extruder (or of its first kept part)
-    if (colour === null && sm && so) colour = sm.colour((keepParts && keepParts.length ? keepParts[0].extruder : null) || so.extruder);
-    items.push({ soup, name: name.slice(0, 40), color: colour });
-  });
-  items.skipped = skipped;
-  return items;
-}
+// Reading and checking run in the background worker; the window only asks how to open the file in between
+const helperText = (n) => (n ? ' ' + tln(n, '1 Hilfskörper (Modifikator oder Negativkörper) wurde nicht mitgeladen.', '{n} Hilfskörper (Modifikatoren oder Negativkörper) wurden nicht mitgeladen.') : '');
 async function loadThreeMF(f, buf) {
-  let items = null;
-  await busy(tl('Lade {name} …', { name: f.name }), () => { items = threeMFObjects(buf); });
-  if (!items) return;
+  if (zipTooLarge(new Uint8Array(buf))) { reportError(new Error(tl('Die Datei würde entpackt unrealistisch groß und wird nicht geöffnet (beschädigt oder manipuliert).'))); return; }
+  const t0 = performance.now(), secs = () => ` (${Math.round((performance.now() - t0) / 1000)} s)`;
+  let parsed = null;
+  status(tl('Lese {name} ({mb} MB) …', { name: f.name, mb: (f.size / 1e6).toFixed(0) }), 'busy');
+  document.body.classList.add('is-busy');
+  try {
+    parsed = await parse3mfInWorker(buf, f.name);
+    if (!parsed) { await new Promise((r) => setTimeout(r, 30)); parsed = parse3MF(buf); } // no background worker here
+  } catch (e) { reportError(e); return; } finally { document.body.classList.remove('is-busy'); }
+  const items = parsed.items, helpers = parsed.skipped;
   if (!items.length) { reportError(new Error(tl('Die 3MF-Datei enthält keine Körper.'))); return; }
   let mode = 'whole';
   if (items.length >= 2) {
@@ -223,8 +187,31 @@ async function loadThreeMF(f, buf) {
     }
   }
   state.modelName = safeFileName(f.name.replace(/\.[^.]+$/, ''));
+  const keep = mode === 'split' && items.length >= 2;
+  document.body.classList.add('is-busy');
+  try {
+    const res = await importSoupsInWorker(items.map((x) => x.soup), keep);
+    if (res && res.bodies) {
+      const list = []; let failed = 0;
+      res.bodies.forEach((r, i) => {
+        if (r.failed) { failed++; return; }
+        list.push({ m: fromArrays({ pos: r.pos, tri: r.tri }), hi: r.hiPos ? { mesh: { pos: r.hiPos, tri: r.hiTri }, man: null } : null, name: items[i].name, color: items[i].color ?? undefined });
+      });
+      const rep = res.bodies.map((r) => repairText(r.repair)).filter(Boolean);
+      finishImportMulti(list, f, (failed ? ' ' + tln(failed, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '') + (rep.length ? ' ' + tl('Repariert: {n} Körper.', { n: rep.length }) : '') + secs(), importHeadline(f, list, helpers));
+      return;
+    }
+    if (res) {
+      const m = fromArrays({ pos: res.pos, tri: res.tri });
+      const hi = res.hiPos ? { mesh: { pos: res.hiPos, tri: res.hiTri }, man: null } : null;
+      const extra = hi ? ' ' + tl('{n} Dreiecke. Angezeigt, geschnitten und gespeichert wird das Original in voller Auflösung.', { n: tlNum(res.original) }) : '';
+      finishImport(m, f, repairText(res.repair) + extra + helperText(helpers) + secs(), hi);
+      return;
+    }
+  } catch (e) { reportError(e); return; } finally { document.body.classList.remove('is-busy'); }
+  // no background worker (the soups were not moved): do it in the window
   await busy(tl('Lade {name} …', { name: f.name }), () => {
-    if (mode !== 'split') { importSoup(joinChunks(items.map((x) => x.soup)), f, items.length >= 2); return; }
+    if (!keep) { importSoup(joinChunks(items.map((x) => x.soup)), f, items.length >= 2); status(document.getElementById('status').textContent + helperText(helpers), 'ok'); return; }
     const scale = Number($('scale').value) || 1, maxTri = Number($('maxTri').value) || 0;
     const nTri = items.reduce((s, x) => s + x.soup.length / 9, 0);
     const list = []; let skipped = 0;
@@ -239,8 +226,7 @@ async function loadThreeMF(f, buf) {
       } catch { skipped++; }
     }
     if (!list.length) throw new Error(tl('Kein Teil der Datei ließ sich lesen. Bitte vorher im Slicer oder in 3D Builder reparieren.'));
-    finishImportMulti(list, f, skipped ? ' ' + tln(skipped, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '',
-      importHeadline(f, list, items.skipped));
+    finishImportMulti(list, f, skipped ? ' ' + tln(skipped, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '', importHeadline(f, list, helpers));
   });
 }
 // Status line after a split 3MF import: says only what really came from the file
@@ -250,7 +236,7 @@ function importHeadline(f, list, helpers) {
     : named ? tl('{name} geladen: {n} Teile mit Namen aus der Datei, ohne Farben (der Slicer legt sie nicht ab).', { name: f.name, n: list.length })
     : coloured ? tl('{name} geladen: {n} Teile mit Farben aus der Datei, ohne Namen.', { name: f.name, n: list.length })
     : tl('{name} geladen: {n} Teile aus der Datei, ohne Namen und Farben.', { name: f.name, n: list.length });
-  return head + (helpers ? ' ' + tln(helpers, '1 Hilfskörper (Modifikator oder Negativkörper) wurde nicht mitgeladen.', '{n} Hilfskörper (Modifikatoren oder Negativkörper) wurden nicht mitgeladen.') : '');
+  return head + helperText(helpers);
 }
 // Ask how a 3MF with several objects is to be opened; null = cancelled
 function askImportMode(n) {
