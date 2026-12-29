@@ -247,6 +247,14 @@ body.paint-mode #regionStep2, body.paint-mode #stepper, body.paint-mode #connBox
 #settingsDlg { width: min(980px, calc(100vw - 32px)); height: min(660px, calc(100vh - 48px)); padding: 0; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
 #settingsDlg[open] { display: grid; grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr) 44px; }
 #settingsDlg::backdrop { background: rgba(0,0,0,.5); }
+#importDlg { width: min(480px, calc(100vw - 32px)); padding: 0; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
+#importDlg[open] { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
+#importDlg::backdrop { background: rgba(0,0,0,.5); }
+.imp-opt { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.imp-opt:has(input:checked) { border-color: var(--accent); }
+.imp-opt input { margin: 2px 0 0; width: 16px; height: 16px; }
+.imp-opt b { display: block; }
+.imp-opt span { color: var(--muted, inherit); font-size: 12.5px; }
 #reportDlg { width: min(720px, calc(100vw - 32px)); padding: 0; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); box-shadow: var(--shadow); overflow: hidden; }
 #reportDlg[open] { display: flex; flex-direction: column; max-height: calc(100vh - 48px); }
 #reportDlg::backdrop { background: rgba(0,0,0,.5); }
@@ -983,6 +991,9 @@ body.paint-mode #cutFine { display: none !important; }
             <p class="set-lead">Gilt beim Öffnen von STL, 3MF, OBJ und STEP.</p>
             <label class="inline"><input id="splitBodies" type="checkbox" checked> Getrennte Körper als einzelne Teile laden</label>
             <p class="hint">Enthält die Datei mehrere Körper (z. B. eine Teilesegmentierung oder eine 3MF mit mehreren Objekten), wird jeder Körper ein eigenes Teil. Winzige Splitter bleiben beim nächsten Teil.</p>
+            <label style="max-width:360px">3MF mit mehreren Teilen
+              <select id="import3mf"><option value="ask">Beim Öffnen fragen</option><option value="split">Immer geteilt laden</option><option value="whole">Immer als ein Modell laden</option></select></label>
+            <p class="hint">Gilt für 3MF-Dateien mit mehreren Objekten. Geteilt behält jedes Objekt mit Namen und Farbe aus der Datei als eigenes Teil. Bemalte Flächen innerhalb eines Teils werden noch nicht übernommen.</p>
             <div class="set-sec">Vereinfachen</div>
             <label style="max-width:220px">Max. Dreiecke<input id="maxTri" type="number" value="400000" step="50000" min="0"></label>
             <p class="hint">Sehr dichte Netze (z. B. aus KI-Generatoren mit Millionen Dreiecken) werden zum Arbeiten vereinfacht, die Abweichung liegt im Hundertstel-Millimeter-Bereich. Geschnitten und gespeichert wird das Original. 0 = nie vereinfachen.</p>
@@ -1017,6 +1028,16 @@ body.paint-mode #cutFine { display: none !important; }
           </section>
         </div>
         <div class="set-foot"><span class="okdot"></span>Änderungen gelten sofort.<span class="spacer"></span><span><kbd>Strg</kbd> + <kbd>,</kbd> öffnet dieses Fenster</span></div>
+      </dialog>
+      <dialog id="importDlg" aria-labelledby="importTitle">
+        <div class="rep-head"><svg aria-hidden="true"><use href="#i-cube"/></svg><b id="importTitle"></b></div>
+        <div class="rep-body">
+          <label class="imp-opt"><input type="radio" name="importMode" value="split" checked><div><b>Geteilt laden</b><span>Jedes Teil bleibt einzeln, mit Name und Farbe aus der Datei.</span></div></label>
+          <label class="imp-opt"><input type="radio" name="importMode" value="whole"><div><b>Als ein Modell laden</b><span>Alles wird zu einem Körper zusammengefasst.</span></div></label>
+          <label class="inline"><input id="importRemember" type="checkbox"> Nicht mehr fragen, meine Wahl merken</label>
+          <p class="hint">Die gemerkte Wahl lässt sich in den Einstellungen unter „Import“ wieder ändern.</p>
+        </div>
+        <div class="rep-foot"><button type="button" id="importCancel" class="mini">Abbrechen</button><button type="button" id="importOk" class="primary">Öffnen</button></div>
       </dialog>
       <dialog id="reportDlg" aria-labelledby="reportTitle">
         <div class="rep-head"><svg aria-hidden="true"><use href="#i-report"/></svg><b id="reportTitle">Fehler melden</b><span class="spacer"></span><button type="button" id="reportClose" class="ghost icon" aria-label="Schließen" title="Schließen (Esc)">✕</button></div>

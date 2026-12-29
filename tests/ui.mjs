@@ -2324,6 +2324,86 @@ await step('3MF speichern', async () => {
   return `${dl.suggestedFilename()}, ${lows.length} Objekte auf z = 0`;
 });
 
+// 3MF built here: two cubes as separate objects with names and colours (and a third, unnamed one without colour)
+function threeMFWith(objs) {
+  const V = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]];
+  const T = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
+  const mesh = (ox, oz) => `<mesh><vertices>${V.map((p) => `<vertex x="${p[0] + ox}" y="${p[1]}" z="${p[2] + oz}"/>`).join('')}</vertices><triangles>${T.map((v) => `<triangle v1="${v[0]}" v2="${v[1]}" v3="${v[2]}"/>`).join('')}</triangles></mesh>`;
+  const mats = objs.filter((o) => o.color);
+  const res = (mats.length ? `<basematerials id="1">${mats.map((o) => `<base name="${o.name || 'm'}" displaycolor="${o.color}FF"/>`).join('')}</basematerials>` : '')
+    + objs.map((o, i) => `<object id="${i + 2}"${o.name ? ` name="${o.name}"` : ''} type="model"${o.color ? ` pid="1" pindex="${mats.indexOf(o)}"` : ''}>${mesh(o.x, 0)}</object>`).join('');
+  const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${res}</resources><build>${objs.map((o, i) => `<item objectid="${i + 2}"/>`).join('')}</build></model>`;
+  const enc = (x) => new TextEncoder().encode(x);
+  return zipSyncFn({ '[Content_Types].xml': enc('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'), '_rels/.rels': enc('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'), '3D/3dmodel.model': enc(model) });
+}
+const { zipSync: zipSyncFn } = await import('three/examples/jsm/libs/fflate.module.js');
+const open3mf = async (name, objs) => { await page.setInputFiles('#file', { name, mimeType: 'model/3mf', buffer: Buffer.from(threeMFWith(objs)) }); };
+const three = [{ name: 'Kopf', color: '#FF0000', x: 0 }, { name: 'Körper', color: '#00FF00', x: 30 }, { x: 60 }];
+
+await step('3MF öffnen: Abfrage, geteilt mit Namen und Farbe', async () => {
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await api(() => localStorage.removeItem('schnittwerk.import3mf'));
+  await open3mf('drei.3mf', three);
+  await page.waitForSelector('#importDlg[open]', { timeout: 30000 });
+  const title = await page.textContent('#importTitle');
+  expect(/3 Teile/.test(title), 'Titel der Abfrage nennt die Anzahl nicht: ' + title);
+  expect(await page.isChecked('#importDlg input[value=split]'), 'Geteilt ist nicht vorausgewählt');
+  await page.click('#importOk'); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  const parts = await api(() => window.__schnittwerk.partNames);
+  expect(parts.length === 3, 'Anzahl Teile: ' + parts.length);
+  expect(parts[0][0] === 'Kopf' && parts[1][0] === 'Körper', 'Namen: ' + parts.map((p) => p[0]).join(', '));
+  expect(parts[0][1] === 0xff0000 && parts[1][1] === 0x00ff00, 'Farben: ' + parts.map((p) => p[1].toString(16)).join(', '));
+  expect(/^Teil \d$/.test(parts[2][0]), 'Teil ohne Namen heißt nicht „Teil n“: ' + parts[2][0]);
+  expect(parts.every((p) => Math.abs(p[2] - 1000) < 1), 'Volumen: ' + parts.map((p) => p[2]).join(', '));
+  return '3 Teile: ' + parts.map((p) => p[0]).join(', ');
+});
+
+await step('3MF öffnen: als ein Modell', async () => {
+  await open3mf('drei.3mf', three);
+  await page.waitForSelector('#importDlg[open]', { timeout: 30000 });
+  await page.check('#importDlg input[value=whole]'); await page.click('#importOk'); await waitStatus(/drei\.3mf geladen/); await idle();
+  const parts = await api(() => window.__schnittwerk.partNames);
+  expect(parts.length === 1, 'als ein Modell: ' + parts.length + ' Teile');
+  expect(Math.abs(parts[0][2] - 3000) < 1, 'Volumen: ' + parts[0][2]);
+  return '1 Teil, 3000 mm³';
+});
+
+await step('3MF öffnen: abbrechen, merken, einzelnes Objekt', async () => {
+  const before = await api(() => window.__schnittwerk.partNames.length);
+  await open3mf('drei.3mf', three);
+  await page.waitForSelector('#importDlg[open]'); await page.click('#importCancel'); await idle();
+  expect(/abgebrochen/.test(await status()), 'Hinweis „abgebrochen“ fehlt');
+  expect((await api(() => window.__schnittwerk.partNames.length)) === before, 'Abbrechen hat das Modell verändert');
+  // remember: no question the next time, setting shows the choice
+  await open3mf('drei.3mf', three);
+  await page.waitForSelector('#importDlg[open]'); await page.check('#importRemember'); await page.click('#importOk'); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  expect((await api(() => document.getElementById('import3mf').value)) === 'split', 'Wahl nicht in den Einstellungen');
+  await open3mf('drei.3mf', three); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  expect(!(await page.isVisible('#importDlg')), 'Abfrage kam trotz gemerkter Wahl');
+  // one object: no question
+  await open3mf('eins.3mf', [{ name: 'Allein', color: '#0000FF', x: 0 }]); await waitStatus(/eins\.3mf geladen/); await idle();
+  expect(!(await page.isVisible('#importDlg')), 'Abfrage bei einem einzigen Objekt');
+  expect((await api(() => window.__schnittwerk.partNames.length)) === 1, 'ein Objekt ergibt nicht ein Teil');
+  await api(() => localStorage.removeItem('schnittwerk.import3mf'));
+  return 'abbrechen, merken, ein Objekt ohne Abfrage';
+});
+
+await step('3MF: Schnittwerk-Datei wieder öffnen', async () => {
+  // the file written by the export has parts with colours; opened again they are the same parts
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await api(() => { document.getElementById('import3mf').value = 'ask'; });
+  await page.setInputFiles('#file', { name: 'ball.stl', mimeType: 'model/stl', buffer: bumpySphereStl() }); await waitStatus(/ball\.stl geladen/, 240000); await idle();
+  await press('e'); await page.click('#cutBtn'); await waitStatus(/Geschnitten/); await idle();
+  const n0 = await api(() => window.__schnittwerk.partNames.length);
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 120000 }), page.click('[data-menu=saveMenu]').then(() => page.click('#export3mf'))]);
+  const fs = await import('node:fs'); const buf = fs.readFileSync(await dl.path());
+  await page.setInputFiles('#file', { name: 'zurueck.3mf', mimeType: 'model/3mf', buffer: buf });
+  await page.waitForSelector('#importDlg[open]', { timeout: 60000 }); await page.click('#importOk'); await waitStatus(/Teile mit Namen und Farben/, 240000); await idle();
+  const n1 = await api(() => window.__schnittwerk.partNames.length);
+  expect(n0 >= 2 && n1 === n0, `Teile vorher ${n0}, nachher ${n1}`);
+  return `${n1} Teile zurückgeholt`;
+});
+
 // Leftover German in the visible interface: umlauts, German quotes or frequent German words
 const germanIn = () => page.evaluate(() => {
   const RE = /[äöüßÄÖÜ„]|\b(der|die|das|und|nicht|oder|mit|eine?|Teile?|Schnitt|Fläche|Auswahl|Verbinder)\b/;

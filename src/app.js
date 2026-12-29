@@ -112,6 +112,7 @@ window.__schnittwerk = {
   get arrows() { return arrowScreens(); },
   get labels() { return partLabelScreens(); },
   get selected() { return state.selected; },
+  get partNames() { return state.parts.map((p) => [p.name, p.color, +p.m.volume().toFixed(1)]); },
   labelLayoutTime: () => partLabelLayoutTime(),
   // Test helper: can part i be pulled out of part j straight along dir without running into it?
   async slideInfo(i, j, dir) { const r = await workerCallSide({ job: 'slideCheck', mov: exportArrays(state.parts[i]), fix: exportArrays(state.parts[j]), dir }); return { free: r.straight.free === Infinity ? Infinity : +r.straight.free.toFixed(2), vol: +(r.straight.vol || 0).toFixed(3) }; },

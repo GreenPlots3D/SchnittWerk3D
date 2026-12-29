@@ -48,7 +48,7 @@ function finishImport(m, f, extraMsg = '', hi = null) {
 }
 
 // File with several separate bodies: each body becomes its own part
-function finishImportMulti(list, f, extraMsg = '') {
+function finishImportMulti(list, f, extraMsg = '', headline = '') {
   for (const x of list) { x.m = toMeshPart(x.m); hiToArrays(x.hi); }
   const B = list.map((x) => C.bbox(x.m));
   const mn = [0, 1, 2].map((k) => Math.min(...B.map((b) => b.min[k]))), mx = [0, 1, 2].map((k) => Math.max(...B.map((b) => b.max[k])));
@@ -58,7 +58,7 @@ function finishImportMulti(list, f, extraMsg = '') {
     if (x.hi && x.hi.mesh) { const pos = x.hi.mesh.pos; for (let i = 0; i < pos.length; i += 3) { pos[i] += tr[0]; pos[i + 1] += tr[1]; pos[i + 2] += tr[2]; } }
   }
   setModelParts(list, f.name);
-  status(tl('{name} geladen: {n} getrennte Körper, jeder ist ein eigenes Teil.', { name: f.name, n: list.length }) + extraMsg + scaleUsed() + ' ' + tl('Teile lassen sich einzeln weiter schneiden.'), 'ok');
+  status((headline || tl('{name} geladen: {n} getrennte Körper, jeder ist ein eigenes Teil.', { name: f.name, n: list.length })) + extraMsg + scaleUsed() + ' ' + tl('Teile lassen sich einzeln weiter schneiden.'), 'ok');
 }
 
 async function loadFile(f) {
@@ -100,57 +100,145 @@ async function loadFileMain(f) {
     try { occt = await loadOcct(); }
     catch (err) { status(tl('STEP-Importer konnte nicht geladen werden. In der Web-Vorschau ist das gesperrt, in der Desktop-App funktioniert es. Alternativ: STEP im CAD als STL/3MF exportieren.'), 'error'); e.target.value = ''; return; }
   }
+  if (ext === '3mf') { await loadThreeMF(f, buf); return; }
   state.modelName = safeFileName(f.name.replace(/\.[^.]+$/, ''));
   busy(tl('Lade {name} …', { name: f.name }), () => {
     let soup;
     if (ext === 'stl') {
       let g; try { g = new STLLoader().parse(buf); } catch { throw new Error(tl('Die STL-Datei ist beschädigt und lässt sich nicht lesen.')); }
       soup = g.getAttribute('position').array;
-    } else if (ext === 'obj' || ext === '3mf') {
-      if (ext === '3mf' && zipTooLarge(new Uint8Array(buf))) throw new Error(tl('Die Datei würde entpackt unrealistisch groß und wird nicht geöffnet (beschädigt oder manipuliert).'));
-      const obj = ext === 'obj' ? new OBJLoader().parse(new TextDecoder().decode(buf)) : new ThreeMFLoader().parse(buf);
+    } else if (ext === 'obj') {
+      const obj = new OBJLoader().parse(new TextDecoder().decode(buf));
       obj.updateMatrixWorld(true);
-      const chunks = [];
-      obj.traverse((o) => {
-        if (!o.isMesh) return;
-        let g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld);
-        if (g.index) g = g.toNonIndexed();
-        chunks.push(g.getAttribute('position').array);
-      });
-      const n = chunks.reduce((s, c) => s + c.length, 0);
-      soup = new Float32Array(n); let o = 0; for (const c of chunks) { soup.set(c, o); o += c.length; }
-      if (ext === 'obj') status(tl('Hinweis: OBJ hat keine Einheit. Falls die Maße nicht stimmen, rechts unter „Modell“ die Höhe ändern.'), 'warn');
+      soup = joinChunks(meshChunks(obj));
+      status(tl('Hinweis: OBJ hat keine Einheit. Falls die Maße nicht stimmen, rechts unter „Modell“ die Höhe ändern.'), 'warn');
     } else if (ext === 'step' || ext === 'stp') {
       if (!occt) throw new Error(tl('STEP-Import ist noch nicht bereit.'));
       const r = occt.ReadStepFile(new Uint8Array(buf), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0008, angularDeflection: 0.25 });
       soup = C.occtResultToTriangles(r);
     } else throw new Error(tl('Dateityp nicht unterstützt. Bitte STL, 3MF, STEP oder OBJ verwenden.'));
-    const scale = Number($('scale').value) || 1;
-    if (scale !== 1) { soup = Float32Array.from(soup, (v) => v * scale); }
-    if ($('splitBodies').checked) {
-      const sp = C.splitBodies(soup);
-      if (sp.bodies.length > 1) {
-        const maxTri = Number($('maxTri').value) || 0, nTri = soup.length / 9;
-        const list = sp.bodies.map((b) => {
-          let m = C.manifoldFromTriangles(b); let hi = null;
-          const budget = maxTri > 0 ? Math.max(30000, Math.round(maxTri * (b.length / 9) / nTri)) : 0;
-          if (budget > 0 && m.numTri() > budget) { const s = C.simplifyToBudget(m, budget); if (s.changed) { hi = { man: m, mesh: null }; m = s.m; } }
-          return { m, hi };
-        });
-        for (const x of list) if (x.hi && x.hi.man) { /* the original is moved via mesh in finishImportMulti */ const a = meshArrays(x.hi.man); x.hi.man.delete(); x.hi = { mesh: a, man: null }; }
-        finishImportMulti(list, f);
-        return;
-      }
-    }
-    let m = C.manifoldFromTriangles(soup);
-    const original = m.numTri();
-    const maxTri = Number($('maxTri').value) || 0;
-    let extra = repairText(m.repairReport);
-    let hi = null;
-    if (maxTri > 0 && original > maxTri) { const s = C.simplifyToBudget(m, maxTri); if (s.changed) { hi = { man: m, mesh: null }; m = s.m; extra = ' ' + tl('{n} Dreiecke. Angezeigt, geschnitten und gespeichert wird das Original in voller Auflösung.', { n: tlNum(original) }); } }
-    finishImport(m, f, extra, hi);
+    importSoup(soup, f, false);
   });
 }
+// Open a triangle list as one model, or as one part per connected body when that setting is on (keepWhole skips it)
+function importSoup(soup, f, keepWhole) {
+  const scale = Number($('scale').value) || 1;
+  if (scale !== 1) { soup = Float32Array.from(soup, (v) => v * scale); }
+  if (!keepWhole && $('splitBodies').checked) {
+    const sp = C.splitBodies(soup);
+    if (sp.bodies.length > 1) {
+      const maxTri = Number($('maxTri').value) || 0, nTri = soup.length / 9;
+      const list = sp.bodies.map((b) => {
+        let m = C.manifoldFromTriangles(b); let hi = null;
+        const budget = maxTri > 0 ? Math.max(30000, Math.round(maxTri * (b.length / 9) / nTri)) : 0;
+        if (budget > 0 && m.numTri() > budget) { const s = C.simplifyToBudget(m, budget); if (s.changed) { hi = { man: m, mesh: null }; m = s.m; } }
+        return { m, hi };
+      });
+      for (const x of list) if (x.hi && x.hi.man) { /* the original is moved via mesh in finishImportMulti */ const a = meshArrays(x.hi.man); x.hi.man.delete(); x.hi = { mesh: a, man: null }; }
+      finishImportMulti(list, f);
+      return;
+    }
+  }
+  let m = C.manifoldFromTriangles(soup);
+  const original = m.numTri();
+  const maxTri = Number($('maxTri').value) || 0;
+  let extra = repairText(m.repairReport);
+  let hi = null;
+  if (maxTri > 0 && original > maxTri) { const s = C.simplifyToBudget(m, maxTri); if (s.changed) { hi = { man: m, mesh: null }; m = s.m; extra = ' ' + tl('{n} Dreiecke. Angezeigt, geschnitten und gespeichert wird das Original in voller Auflösung.', { n: tlNum(original) }); } }
+  finishImport(m, f, extra, hi);
+}
+const meshChunks = (root) => {
+  const chunks = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    let g = o.geometry.clone(); g.applyMatrix4(o.matrixWorld);
+    if (g.index) g = g.toNonIndexed();
+    chunks.push(g.getAttribute('position').array);
+  });
+  return chunks;
+};
+function joinChunks(chunks) {
+  const out = new Float32Array(chunks.reduce((s, c) => s + c.length, 0)); let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+// ---------- 3MF: the objects of the file become parts ----------
+// One entry per object of the file (build item): name, colour and triangles with the placement applied
+function threeMFObjects(buf) {
+  if (zipTooLarge(new Uint8Array(buf))) throw new Error(tl('Die Datei würde entpackt unrealistisch groß und wird nicht geöffnet (beschädigt oder manipuliert).'));
+  const root = new ThreeMFLoader().parse(buf);
+  root.updateMatrixWorld(true);
+  const items = [];
+  for (const node of root.children) {
+    const chunks = meshChunks(node);
+    let colour = null, most = 0, name = String(node.name || '').trim();
+    node.traverse((o) => {
+      if (!o.isMesh) return;
+      if (!name) name = String(o.name || '').trim();
+      const mat = Array.isArray(o.material) ? null : o.material, n = o.geometry.getAttribute('position').count;
+      // the colour of the material, unless it is the loader's stand-in or colours sit on the vertices
+      if (mat && mat.color && !mat.vertexColors && !mat.map && mat.name !== ThreeMFLoader.DEFAULT_MATERIAL_NAME && n > most) { colour = mat.color.getHex(); most = n; }
+    });
+    const soup = joinChunks(chunks);
+    if (soup.length >= 9) items.push({ soup, name: name.slice(0, 40), color: colour });
+  }
+  return items;
+}
+async function loadThreeMF(f, buf) {
+  let items = null;
+  await busy(tl('Lade {name} …', { name: f.name }), () => { items = threeMFObjects(buf); });
+  if (!items) return;
+  if (!items.length) { reportError(new Error(tl('Die 3MF-Datei enthält keine Körper.'))); return; }
+  let mode = 'whole';
+  if (items.length >= 2) {
+    mode = $('import3mf').value;
+    if (mode === 'ask') {
+      mode = await askImportMode(items.length);
+      if (!mode) { status(tl('Öffnen abgebrochen.'), 'info'); return; }
+    }
+  }
+  state.modelName = safeFileName(f.name.replace(/\.[^.]+$/, ''));
+  await busy(tl('Lade {name} …', { name: f.name }), () => {
+    if (mode !== 'split') { importSoup(joinChunks(items.map((x) => x.soup)), f, items.length >= 2); return; }
+    const scale = Number($('scale').value) || 1, maxTri = Number($('maxTri').value) || 0;
+    const nTri = items.reduce((s, x) => s + x.soup.length / 9, 0);
+    const list = []; let skipped = 0;
+    for (const it of items) {
+      try {
+        const soup = scale !== 1 ? Float32Array.from(it.soup, (v) => v * scale) : it.soup;
+        let m = C.manifoldFromTriangles(soup), hi = null;
+        const budget = maxTri > 0 ? Math.max(30000, Math.round(maxTri * (soup.length / 9) / nTri)) : 0;
+        if (budget > 0 && m.numTri() > budget) { const s = C.simplifyToBudget(m, budget); if (s.changed) { hi = { man: m, mesh: null }; m = s.m; } }
+        if (hi) { const a = meshArrays(hi.man); hi.man.delete(); hi = { mesh: a, man: null }; }
+        list.push({ m, hi, name: it.name, color: it.color ?? undefined });
+      } catch { skipped++; }
+    }
+    if (!list.length) throw new Error(tl('Kein Teil der Datei ließ sich lesen. Bitte vorher im Slicer oder in 3D Builder reparieren.'));
+    finishImportMulti(list, f, skipped ? ' ' + tln(skipped, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '',
+      tl('{name} geladen: {n} Teile mit Namen und Farben aus der Datei.', { name: f.name, n: list.length }));
+  });
+}
+// Ask how a 3MF with several objects is to be opened; null = cancelled
+function askImportMode(n) {
+  const dlg = $('importDlg');
+  $('importTitle').textContent = tl('Diese Datei enthält {n} Teile', { n });
+  dlg.querySelector('input[name=importMode][value=split]').checked = true;
+  $('importRemember').checked = false;
+  dlg.returnValue = '';
+  return new Promise((resolve) => {
+    dlg.addEventListener('close', () => {
+      if (dlg.returnValue !== 'ok') { resolve(null); return; }
+      const mode = dlg.querySelector('input[name=importMode]:checked').value;
+      if (mode && $('importRemember').checked) { $('import3mf').value = mode; save3mfMode(); }
+      resolve(mode);
+    }, { once: true });
+    dlg.showModal();
+    dlg.querySelector('input[name=importMode]:checked').focus();
+  });
+}
+const MODE_KEY = 'schnittwerk.import3mf';
+function save3mfMode() { try { localStorage.setItem(MODE_KEY, $('import3mf').value); } catch { /* storage unavailable */ } }
 let occt = null;
 const OCCT_BASE = window.SCHNITTWERK_OCCT_BASE || 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/';
 function loadOcct() {
@@ -194,6 +282,10 @@ export function loadDemo() {
 
 // Wire up event handlers and initial state; called once from app.js
 export function setupLoad() {
+  try { const v = localStorage.getItem(MODE_KEY); if (v === 'split' || v === 'whole') $('import3mf').value = v; } catch { /* storage unavailable */ }
+  $('import3mf').onchange = save3mfMode;
+  $('importOk').onclick = () => $('importDlg').close('ok');
+  $('importCancel').onclick = () => $('importDlg').close('');
   $('file').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) loadFile(f); };
   // Drag & drop a file into the window
   window.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drop-hover'); });
