@@ -525,7 +525,7 @@ export function loopPoints(T, loop) { return loop.map((v) => [T.pos[v * 3], T.po
 // Returns triangles (vertex indices, plus a new centre if needed) oriented for part A (selected)
 // Largest distance of a line point from its mean plane up to which the cap is a flat ear-clipped polygon (mm)
 const PLANAR_TOL = 0.02;
-function capLoop(T, loop, extraVerts) {
+function capLoop(T, loop, extraVerts, collar = 0) {
   const P = loopPoints(T, loop);
   const n = P.length;
   // Newell normal
@@ -560,7 +560,7 @@ function capLoop(T, loop, extraVerts) {
   // Loop a->b belongs to A; A's cap needs b->a, i.e. reversed order
   const R = [...loop].reverse(), R2 = [...P2].reverse();
   let sA = 0; for (let i = 0; i < n; i++) { const a = R2[i], b = R2[(i + 1) % n]; sA += a[0] * b[1] - b[0] * a[1]; }
-  let tris = [];
+  let tris = [], filmTris = null;
   // A cap built only from the line points (ear clipping) is a fan of long thin triangles. Unless the line is
   // exactly planar, they lie at slightly different angles and show as streaks and facets on the printed face.
   // Every line that leaves its mean plane gets the smooth soap film instead. "wavy" (clearly curved) is only
@@ -580,12 +580,14 @@ function capLoop(T, loop, extraVerts) {
   if (!simple) {
     // No view direction without self-intersection: span a soap-film surface (harmonic disc). It attaches only to
     // the 3D line, which never intersects itself, and therefore stays clean.
-    tris = soapFilm(R.map((vtx, i) => P[n - 1 - i]), R, extraVerts);
+    const Q = R.map((vtx, i) => P[n - 1 - i]);
+    if (collar) { const w = collarWall(T, R, Q, N0, collar, extraVerts); tris = w.tris; filmTris = w.film; }
+    else tris = soapFilm(Q, R, extraVerts);
     // "film" means the line crosses itself in every view (then the selection gets untangled). For a line that is
     // merely wavy but clean, the soap film is intended and the selection stays as it is.
     film = !projSimple;
   }
-  return { tris, normal: N, newell: N0, center: c, basis: { u, v, w: N }, poly2: P2, simple: simple || film || curved, film, dome: wavy,
+  return { tris, filmTris, normal: N, newell: N0, center: c, basis: { u, v, w: N }, poly2: P2, simple: simple || film || curved, film, dome: wavy,
     // Frame for pins and connectors: always the mean plane of the line
     pf: { center: c, basis: { u: pr0.u, v: pr0.v, w: N0 }, normal: N0, poly2: pr0.P2 } };
 }
@@ -728,11 +730,40 @@ export function planRegionCut(T0, lab, opts = {}) {
   }
   const extra = { base: T.pos.length / 3, list: [] };
   const caps = loops.map((l) => ({ loop: l, ...capLoop(T, l, extra) }));
-  orientCaps(T0, lab, caps);
+  // A soap film that runs through the selected surface (a line round a deep fold such as the corner of a mouth)
+  // would give the material there to both parts, and a cut within the body of an already cut part (opts.wall)
+  // would lose that part of the selection. Such a cap
+  // starts with a wall into the material along one pull axis; the wall gets deeper until the film stays clear.
+  const plain = caps.map((c, i) => {
+    if (!opts.wall || !c.tris.some((t) => t.some((v) => v >= extra.base)) || !filmCrossesSelection(T, lab, c.tris, extra, loops[i])) return null;
+    // a selection lying below its line (a recess, the pocket of an earlier cut) is handled as a sunken cut instead;
+    // a film that only grazes the selection near the line (a small dome) needs no wall
+    const ms = lab && measureSunken({ T, extra, lab }, c);
+    if (!ms || isSunken(ms) || ms.deep < COLLAR_MIN_AREA) return null;
+    // deeper than 2 mm only for a large line (a model printed big): at most a small share of the line's size
+    const LP = loops[i].map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]), cm = mul(LP.reduce((q, p) => add(q, p), [0, 0, 0]), 1 / LP.length);
+    const dMax = Math.max(COLLAR_DEPTH, COLLAR_SHARE * 2 * Math.max(...LP.map((p) => len(sub(p, cm)))));
+    const b0 = extra.list.length; let c2 = null;
+    for (let d = COLLAR_DEPTH; d <= dMax; d *= 2) {
+      extra.list.length = b0;
+      c2 = capLoop(T, loops[i], extra, d);
+      if (!filmCrossesSelection(T, lab, c2.filmTris || c2.tris, extra, loops[i])) break;
+    }
+    caps[i] = { loop: loops[i], ...c2 };
+    return c;
+  });
+  orientCaps(T0, lab, caps); orientCaps(T0, lab, plain.filter(Boolean));
   const plan = { loops, caps, extra, lab, T };
   // A detail standing on a smooth surface is cut flush with that surface (see attachSupport)
   // or, if chosen, on a plane with an adjustable depth
   if ((opts.flush || opts.face === 'plane') && T0.cen) attachSupport(T0, plan, opts);
+  // a cut flush with the surface around it takes that surface as its cut face and keeps the plain film
+  caps.forEach((c, i) => {
+    if (!plain[i] || !c.flush || c.flush.sunk) return;
+    const keep = { flush: c.flush, pf: c.pf, pf0: c.pf0, flushTris: c.flushTris, flushLine: c.flushLine, flushTop: c.flushTop, flushSolid: c.flushSolid, noStub: c.noStub, flatNoStub: c.flatNoStub, columnCut: c.columnCut };
+    for (const k of Object.keys(c)) delete c[k];
+    Object.assign(c, plain[i], keep);
+  });
   return plan;
 }
 // The stub of a planned cut worked out again with new settings (the selection and its separation lines stay)
@@ -2821,6 +2852,7 @@ function regionCutRun(body, T0, plan, capOpts, conn) {
 // and above it, the highest and lowest selected point). Only single-line selections are checked: with several
 // lines the selected faces cannot be told apart per line here.
 const SUNKEN_MIN = 0.02; // mm³ below the cap that are ignored (triangulation noise along the line)
+const DEEP_BELOW = 0.3; // mm: selected surface this far below the cap counts in deep (mm²)
 const SUNKEN_FLOOR = 1.2; // mm of material left under the deepest selected point of a sunken line cut
 export function measureSunken(plan, cap) {
   const T = plan.T, F = cap.pf0 || cap.pf || cap, n = F.normal, c0 = F.center, u = F.basis.u, v = cross(n, u);
@@ -2844,7 +2876,7 @@ export function measureSunken(plan, cap) {
     }
     return null;
   };
-  let below = 0, above = 0, zSel = -Infinity, zLow = Infinity;
+  let below = 0, above = 0, zSel = -Infinity, zLow = Infinity, deep = 0;
   for (let f = 0; f < T.nT; f++) {
     if (!plan.lab[f]) continue;
     const q = fr([T.cen[f * 3], T.cen[f * 3 + 1], T.cen[f * 3 + 2]]);
@@ -2852,8 +2884,9 @@ export function measureSunken(plan, cap) {
     for (let k = 0; k < 3; k++) { const z = fr(PV(T.tri[f * 3 + k]))[2]; if (z > zSel) zSel = z; if (z < zLow) zLow = z; }
     const a = T.area[f] * Math.abs(T.nrm[f * 3] * n[0] + T.nrm[f * 3 + 1] * n[1] + T.nrm[f * 3 + 2] * n[2]), dz = q[2] - h;
     if (dz < 0) below -= dz * a; else above += dz * a;
+    if (dz < -DEEP_BELOW) deep += T.area[f];
   }
-  return { below, above, zSel: Number.isFinite(zSel) ? zSel : 0, zLow: Number.isFinite(zLow) ? zLow : 0 };
+  return { below, above, deep, zSel: Number.isFinite(zSel) ? zSel : 0, zLow: Number.isFinite(zLow) ? zLow : 0 };
 }
 export const isSunken = (m) => m.below > SUNKEN_MIN && m.below > 0.1 * m.above;
 // A sunken line becomes a straight column through the line (an insert without clearance) reaching SUNKEN_FLOOR
@@ -4755,4 +4788,129 @@ export function projectNear(T, p, v0) {
   let best = null, bdd = Infinity;
   for (const f of faces) { const r = closestOnTri(p, P(T.tri[f * 3]), P(T.tri[f * 3 + 1]), P(T.tri[f * 3 + 2])); if (r && r.d < bdd) { bdd = r.d; best = r.x; } }
   return { x: best || P(b), v: b };
+}
+// Depth of the wall that starts a cap into the material (mm), doubled where the film still runs through the selection
+const COLLAR_DEPTH = 2;
+// Selected surface (mm²) at least DEEP_BELOW below the plain film that makes a cap start with a wall
+const COLLAR_MIN_AREA = 1;
+// Share of the line's diameter that the wall may reach at most when 2 mm are not enough
+const COLLAR_SHARE = 0.06;
+// Cap for a line whose soap film would run through the selected surface. The line is moved into the material along
+// one axis (the mean plane normal of the line, pointing into the material), so the part comes out in one straight
+// direction like an insert, and a soap film spans the moved line. The wall is at most depth deep and at most half
+// the free material along the axis, never deeper than the shallowest spot nearby along the line and smoothed, and
+// leans towards the inside of the line by the insert draft. Returns the wall and film triangles and the film alone.
+function collarWall(T, R, Q, N0, depthMax, extraVerts) {
+  const n = Q.length, vn = T.vn || (T.vn = vertexNormals(T));
+  const arc = [0]; for (let i = 1; i < n; i++) arc.push(arc[i - 1] + len(sub(Q[i], Q[i - 1])));
+  const Ltot = arc[n - 1] + len(sub(Q[0], Q[n - 1])), W = Math.max(1, depthMax / 2);
+  const near = (i, f) => { for (let j = 0; j < n; j++) { let d = Math.abs(arc[j] - arc[i]); d = Math.min(d, Ltot - d); if (d <= W) f(j); } };
+  // surface normals along the line, smoothed over W
+  const sm = Q.map((q, i) => { let a = [0, 0, 0]; near(i, (j) => { const v = R[j]; a = add(a, [vn[v * 3], vn[v * 3 + 1], vn[v * 3 + 2]]); }); return norm(a); });
+  let into = [0, 0, 0]; for (const m of sm) into = sub(into, m);
+  const ax = dot(into, N0) >= 0 ? N0 : mul(N0, -1);
+  // free material along the axis from every line point: the first crossing of the surface
+  const reach = 2 * depthMax + 0.5, G = Math.max(0.6, depthMax / 4);
+  const lo = [0, 1, 2].map((k) => Math.min(...Q.map((q) => q[k])) - reach), hi = [0, 1, 2].map((k) => Math.max(...Q.map((q) => q[k])) + reach);
+  const grid = new Map(), gk = (i, j, k) => i + ',' + j + ',' + k, V = (f, k) => { const v = T.tri[f * 3 + k] * 3; return [T.pos[v], T.pos[v + 1], T.pos[v + 2]]; };
+  for (let f = 0; f < T.nT; f++) {
+    const a = V(f, 0), b = V(f, 1), c = V(f, 2), mn = [0, 1, 2].map((k) => Math.min(a[k], b[k], c[k])), mx = [0, 1, 2].map((k) => Math.max(a[k], b[k], c[k]));
+    if (mx.some((x, k) => x < lo[k]) || mn.some((x, k) => x > hi[k])) continue;
+    for (let i = Math.floor(mn[0] / G); i <= Math.floor(mx[0] / G); i++) for (let j = Math.floor(mn[1] / G); j <= Math.floor(mx[1] / G); j++) for (let k = Math.floor(mn[2] / G); k <= Math.floor(mx[2] / G); k++) { const key = gk(i, j, k); let L = grid.get(key); if (!L) grid.set(key, (L = [])); L.push(f); }
+  }
+  const rayHit = (o, d, maxT) => {
+    let best = maxT; const seen = new Set();
+    for (let t = 0; t <= maxT + G; t += G * 0.5) {
+      const p = add(o, mul(d, t)), L = grid.get(gk(Math.floor(p[0] / G), Math.floor(p[1] / G), Math.floor(p[2] / G))); if (!L) continue;
+      for (const f of L) {
+        if (seen.has(f)) continue; seen.add(f);
+        const A0 = V(f, 0), e1 = sub(V(f, 1), A0), e2 = sub(V(f, 2), A0), h = cross(d, e2), aa = dot(e1, h); if (Math.abs(aa) < 1e-12) continue;
+        const ff = 1 / aa, sv = sub(o, A0), u = ff * dot(sv, h); if (u < 0 || u > 1) continue;
+        const qv = cross(sv, e1), v = ff * dot(d, qv); if (v < 0 || u + v > 1) continue;
+        const tt = ff * dot(e2, qv); if (tt > 1e-4 && tt < best) best = tt;
+      }
+      if (best < t - G) break;
+    }
+    return best;
+  };
+  // no wall where the surface does not face against the axis (the line runs along a side wall there)
+  const raw = Q.map((q, i) => dot(ax, sm[i]) > -0.05 ? 0 : Math.min(depthMax, 0.5 * rayHit(add(q, mul(ax, 0.02)), ax, reach)));
+  const dm = raw.map((x, i) => { let m = x; near(i, (j) => { m = Math.min(m, raw[j]); }); return m; });
+  const depth = dm.map((x, i) => { let s0 = 0, c0 = 0; near(i, (j) => { s0 += dm[j]; c0++; }); return s0 / c0; });
+  // draft: deeper in, the wall leans towards the inside of the line
+  const a0 = Math.abs(ax[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], uu = norm(cross(ax, a0)), vv = cross(ax, uu);
+  let ar = 0; for (let i = 0; i < n; i++) { const p = Q[i], q2 = Q[(i + 1) % n]; ar += dot(p, uu) * dot(q2, vv) - dot(q2, uu) * dot(p, vv); }
+  const tg = Math.tan(COLLAR_DRAFT * Math.PI / 180);
+  const C = Q.map((q, i) => {
+    const t = sub(Q[(i + 1) % n], Q[(i + n - 1) % n]), tp = sub(t, mul(ax, dot(t, ax))), inl = norm(cross(ax, tp));
+    return add(add(q, mul(ax, depth[i])), mul(ar > 0 ? inl : mul(inl, -1), depth[i] * tg));
+  });
+  const ids = C.map((p) => { const id = extraVerts.base + extraVerts.list.length; extraVerts.list.push(p); return id; });
+  const tris = [];
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; tris.push([R[i], R[j], ids[i]], [R[j], ids[j], ids[i]]); }
+  const film = soapFilm(C, ids, extraVerts);
+  tris.push(...film);
+  return { tris, film };
+}
+const COLLAR_DRAFT = 5; // degrees, as for an insert
+// Whether cap triangles cut through selected faces of the model away from the line (at least 3 crossings with
+// faces farther than three triangle sizes from the line; faces sharing a vertex with the cap do not count)
+function filmCrossesSelection(T, lab, tris, extra, loop) {
+  const PV = (v) => v < extra.base ? [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]] : extra.list[v - extra.base];
+  const cap = tris.map((t) => t.map(PV)); if (!cap.length || !lab) return false;
+  const LP = loop.map((v) => [T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2]]), far = Math.max(0.5, 3 * (T.refLen || 0.2));
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const t of cap) for (const p of t) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  const G = Math.max(0.3, (T.refLen || 1) * 2), grid = new Map(), key = (i, j, k) => i + ',' + j + ',' + k;
+  const V = (f, k) => { const v = T.tri[f * 3 + k] * 3; return [T.pos[v], T.pos[v + 1], T.pos[v + 2]]; };
+  const cells = (mn, mx, fn) => { for (let i = Math.floor(mn[0] / G); i <= Math.floor(mx[0] / G); i++) for (let j = Math.floor(mn[1] / G); j <= Math.floor(mx[1] / G); j++) for (let k = Math.floor(mn[2] / G); k <= Math.floor(mx[2] / G); k++) fn(key(i, j, k)); };
+  for (let f = 0; f < T.nT; f++) {
+    if (!lab[f]) continue;
+    const m = [V(f, 0), V(f, 1), V(f, 2)], mn = [0, 1, 2].map((k) => Math.min(m[0][k], m[1][k], m[2][k])), mx = [0, 1, 2].map((k) => Math.max(m[0][k], m[1][k], m[2][k]));
+    if (mx.some((x, k) => x < lo[k]) || mn.some((x, k) => x > hi[k])) continue;
+    cells(mn, mx, (kk) => { let L = grid.get(kk); if (!L) grid.set(kk, (L = [])); L.push(f); });
+  }
+  const segTri = (p, q, t) => {
+    const e1 = sub(t[1], t[0]), e2 = sub(t[2], t[0]), d = sub(q, p), h = cross(d, e2), a = dot(e1, h); if (Math.abs(a) < 1e-12) return false;
+    const f = 1 / a, s0 = sub(p, t[0]), u = f * dot(s0, h); if (u < 1e-6 || u > 1 - 1e-6) return false;
+    const qq = cross(s0, e1), v = f * dot(d, qq); if (v < 1e-6 || u + v > 1 - 1e-6) return false;
+    const tt = f * dot(e2, qq); return tt > 1e-6 && tt < 1 - 1e-6;
+  };
+  let hits = 0;
+  for (let ti = 0; ti < cap.length; ti++) {
+    const c = cap[ti], ids = tris[ti], seen = new Set();
+    const mn = [0, 1, 2].map((k) => Math.min(c[0][k], c[1][k], c[2][k])), mx = [0, 1, 2].map((k) => Math.max(c[0][k], c[1][k], c[2][k]));
+    let found = false;
+    cells(mn, mx, (kk) => {
+      const L = grid.get(kk); if (!L || found) return;
+      for (const f of L) {
+        if (seen.has(f)) continue; seen.add(f);
+        if ([0, 1, 2].some((k) => ids.includes(T.tri[f * 3 + k]))) continue;
+        const m = [V(f, 0), V(f, 1), V(f, 2)];
+        let x = false; for (let e = 0; e < 3 && !x; e++) x = segTri(c[e], c[(e + 1) % 3], m) || segTri(m[e], m[(e + 1) % 3], c);
+        if (!x) continue;
+        const cc = [0, 1, 2].map((k) => (m[0][k] + m[1][k] + m[2][k]) / 3);
+        if (LP.every((q) => len(sub(q, cc)) > far)) { found = true; break; }
+      }
+    });
+    if (found && ++hits >= 3) return true;
+  }
+  return false;
+}
+// Whether a cut on the working mesh gave every selected face to the cut-off part: a selected face that turns up
+// unchanged in the rest (the same three corners) belongs to a fold of the selection that the coarse mesh lost
+export function loKeepsSelection(T, lab, rest, maxShare = 5e-4) {
+  const m = rest && rest.getMesh ? rest.getMesh() : null; if (!m || !lab || !T.area) return true;
+  const np = m.numProp, vp = m.vertProperties, tv = m.triVerts, kv = (x, y, z) => Math.round(x * 1e4) + ',' + Math.round(y * 1e4) + ',' + Math.round(z * 1e4);
+  const ids = new Map(); for (let i = 0, v = 0; i < vp.length; i += np, v++) ids.set(kv(vp[i], vp[i + 1], vp[i + 2]), v);
+  const faces = new Set(); for (let t = 0; t < tv.length; t += 3) faces.add([tv[t], tv[t + 1], tv[t + 2]].sort((a, b) => a - b).join(','));
+  let tot = 0, lost = 0;
+  for (let f = 0; f < T.nT; f++) {
+    if (!lab[f]) continue;
+    tot += T.area[f];
+    const q = [0, 1, 2].map((k) => { const v = T.tri[f * 3 + k]; return ids.get(kv(T.pos[v * 3], T.pos[v * 3 + 1], T.pos[v * 3 + 2])); });
+    if (q.some((x) => x === undefined)) continue;
+    if (faces.has(q.sort((a, b) => a - b).join(','))) lost += T.area[f];
+  }
+  return !tot || lost / tot <= maxShare;
 }

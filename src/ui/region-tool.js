@@ -341,7 +341,10 @@ export function lineOpts() {
   const smooth = $('smoothCut').checked ? { smoothLine: 14, maxMove: 1.0, flush: !paths.length } : { smoothLine: 2 };
   // Smooth cut edge: brush strokes are cut along their round edge, not along the triangles they selected
   const brushes = $('smoothCut').checked && !window.__noBrushSnap ? reg.ops.filter((o) => o.kind === 'brush' && o.stamps && o.stamps.length).map((o) => ({ stamps: o.stamps, r: o.r, op: o.op, faces: o.faces })) : [];
-  return { ...smooth, ...face, ...(paths.length ? { paths } : {}), ...(brushes.length ? { brushes } : {}) };
+  // a part already cut (or opened from a project) is cut within its body: there a cut face running through the
+  // selection would lose part of it, so such a cut face starts with a wall into the material (see planRegionCut)
+  const p = state.parts[reg.partIdx], wall = !!p && !p.fromImport;
+  return { ...smooth, ...face, ...(paths.length ? { paths } : {}), ...(brushes.length ? { brushes } : {}), ...(wall ? { wall } : {}) };
 }
 let regTimer = 0;
 // Store the result of a magic wand click as a triangle list on the click itself, so earlier clicks never have to

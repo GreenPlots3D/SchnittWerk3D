@@ -272,6 +272,9 @@ function cutJob(d) {
     // Working-mesh parts (without connectors) here instead of afterwards in the window
     say(tl('Schneide das Rechennetz …'));
     try { const pl = R.planRegionCutSafe(regionLo.T, d.lab, { ...(d.line || {}), preview: false }); lrRegion = R.executeRegionCut(regionLo.check, regionLo.T, pl, pl.caps.map(() => ({ type: 'flat' })), null); } catch (e) { lrRegion = null; }
+    // the working mesh is coarser and can lose a narrow fold of the selection that the cut on the original keeps:
+    // then the working-mesh parts are made from the parts of the original instead
+    if (lrRegion && lrRegion.parts.length === res.parts.length && !R.loKeepsSelection(regionLo.T, d.lab, lrRegion.parts[0])) { lrRegion.parts.forEach((m) => m.delete()); if (lrRegion.dowel) lrRegion.dowel.delete(); lrRegion = null; }
   }
   regionLo = null;
   if (d.lo && (kind !== 'region' || lrRegion) && kind !== 'auto' && kind !== 'chop') {
