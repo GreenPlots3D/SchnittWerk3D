@@ -2439,6 +2439,20 @@ await step('3MF ohne Farbangaben: Meldung sagt es ehrlich', async () => {
   return 'Meldung: ohne Farben';
 });
 
+await step('3MF mit Pfad am Build-Eintrag (Production-Erweiterung)', async () => {
+  const c = cubeXml(0);
+  const sub = `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources>${[1, 2].map((i) => `<object id="${i}" type="model"><mesh><vertices>${c.v}</vertices><triangles>${c.t.join('')}</triangles></mesh></object>`).join('')}</resources><build/></model>`;
+  const root = `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources/><build><item objectid="1" p:path="/3D/Objects/sub.model" transform="1 0 0 0 1 0 0 0 1 0 0 0"/><item objectid="2" p:path="/3D/Objects/sub.model" transform="1 0 0 0 1 0 0 0 1 30 0 0"/></build></model>`;
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await api(() => localStorage.setItem('schnittwerk.import3mf', 'split'));
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await openBuf('prod.3mf', zipFiles({ '3D/3dmodel.model': root, '3D/Objects/sub.model': sub })); await waitStatus(/geladen/); await idle();
+  const parts = await api(() => window.__schnittwerk.partNames);
+  expect(parts.length === 2 && parts.every((q) => Math.abs(q[2] - 1000) < 1), 'Teile: ' + JSON.stringify(parts));
+  await api(() => localStorage.removeItem('schnittwerk.import3mf'));
+  return '2 Teile über p:path am Eintrag';
+});
+
 await step('3MF: Schnittwerk-Datei wieder öffnen', async () => {
   // the file written by the export has parts with colours; opened again they are the same parts
   await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });

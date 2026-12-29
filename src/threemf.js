@@ -116,7 +116,7 @@ function scanModel(u8) {
         const a = attrs(u8, ne, j); cur.comps.push({ id: a.objectid, path: a['p:path'] || null, tf: a.transform ? a.transform.trim().split(/\s+/).map(Number) : null });
       } else if (name === 'basematerials') { grp = []; bases.set(attrs(u8, ne, j).id, grp); }
       else if (name === 'base' && grp) { const a = attrs(u8, ne, j); const m = /^#?([0-9a-f]{6})/i.exec(a.displaycolor || ''); grp.push(m ? parseInt(m[1], 16) : null); }
-      else if (name === 'item') { const a = attrs(u8, ne, j); items.push({ id: a.objectid, tf: a.transform ? a.transform.trim().split(/\s+/).map(Number) : null }); }
+      else if (name === 'item') { const a = attrs(u8, ne, j); items.push({ id: a.objectid, path: a['p:path'] || null, tf: a.transform ? a.transform.trim().split(/\s+/).map(Number) : null }); }
     }
     i = j + 1;
   }
@@ -174,12 +174,13 @@ export function parse3MF(buf) {
     for (const c of o.comps) leaves(c.path || path, c.id, mul(c.tf, m), false, out, depth + 1);
   };
   root.items.forEach((it, idx) => {
-    const o = root.objects.get(it.id);
+    // production extension: the item itself may point into another model file
+    const ipath = it.path ? norm(it.path) : rootPath, im = get(ipath), o = im && im.objects.get(it.id);
     if (!o || HELPER_TYPES.has(o.type)) return;
     const out = { pieces: [], skipped: 0 };
-    leaves(rootPath, it.id, ok(it.tf), true, out, 0);
+    leaves(ipath, it.id, ok(it.tf), true, out, 0);
     let colour = null;
-    if (o.pid !== undefined && root.bases.has(o.pid)) colour = root.bases.get(o.pid)[+o.pindex || 0] ?? null;
+    if (o.pid !== undefined && im.bases.has(o.pid)) colour = im.bases.get(o.pid)[+o.pindex || 0] ?? null;
     build.push({ obj: o, ids: it.id, pieces: out.pieces, skipped: out.skipped, colour, idx });
   });
 
