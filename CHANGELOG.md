@@ -4,6 +4,9 @@ All notable changes to Schnittwerk 3D are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Path tool: a line round a deep fold (the corner of a mouth) no longer loses part of the selection with "Straight", stubs and inserts after an earlier cut, and "Follows the line" no longer leaves a paper-thin rim there. Where the cut face would run through the selected surface, the cut starts with a short wall into the material along one plug axis (2 mm, deeper only where needed, at most half the material, 5° draft like an insert); flush cuts onto a surface are unchanged. The working mesh of a part is made from the original when its own cut would lose such a fold
+
 ## [0.1.0-beta.4] - 2026-12-28
 
 ### Added
