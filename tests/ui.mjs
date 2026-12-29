@@ -2348,7 +2348,7 @@ await step('3MF öffnen: Abfrage, geteilt mit Namen und Farbe', async () => {
   const title = await page.textContent('#importTitle');
   expect(/3 Teile/.test(title), 'Titel der Abfrage nennt die Anzahl nicht: ' + title);
   expect(await page.isChecked('#importDlg input[value=split]'), 'Geteilt ist nicht vorausgewählt');
-  await page.click('#importOk'); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  await page.click('#importOk'); await waitStatus(/geladen: 3 Teile/); await idle();
   const parts = await api(() => window.__schnittwerk.partNames);
   expect(parts.length === 3, 'Anzahl Teile: ' + parts.length);
   expect(parts[0][0] === 'Kopf' && parts[1][0] === 'Körper', 'Namen: ' + parts.map((p) => p[0]).join(', '));
@@ -2376,9 +2376,9 @@ await step('3MF öffnen: abbrechen, merken, einzelnes Objekt', async () => {
   expect((await api(() => window.__schnittwerk.partNames.length)) === before, 'Abbrechen hat das Modell verändert');
   // remember: no question the next time, setting shows the choice
   await open3mf('drei.3mf', three);
-  await page.waitForSelector('#importDlg[open]'); await page.check('#importRemember'); await page.click('#importOk'); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  await page.waitForSelector('#importDlg[open]'); await page.check('#importRemember'); await page.click('#importOk'); await waitStatus(/geladen: 3 Teile/); await idle();
   expect((await api(() => document.getElementById('import3mf').value)) === 'split', 'Wahl nicht in den Einstellungen');
-  await open3mf('drei.3mf', three); await waitStatus(/3 Teile mit Namen und Farben/); await idle();
+  await open3mf('drei.3mf', three); await waitStatus(/geladen: 3 Teile/); await idle();
   expect(!(await page.isVisible('#importDlg')), 'Abfrage kam trotz gemerkter Wahl');
   // one object: no question
   await open3mf('eins.3mf', [{ name: 'Allein', color: '#0000FF', x: 0 }]); await waitStatus(/eins\.3mf geladen/); await idle();
@@ -2386,6 +2386,57 @@ await step('3MF öffnen: abbrechen, merken, einzelnes Objekt', async () => {
   expect((await api(() => window.__schnittwerk.partNames.length)) === 1, 'ein Objekt ergibt nicht ein Teil');
   await api(() => localStorage.removeItem('schnittwerk.import3mf'));
   return 'abbrechen, merken, ein Objekt ohne Abfrage';
+});
+
+// Files laid out like those of Bambu Studio / OrcaSlicer (parts in sub-models, names and extruders in
+// Metadata/model_settings.config) and PrusaSlicer (one mesh, volumes as triangle ranges in Slic3r_PE_model.config)
+const cubeXml = (ox) => { const V = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 10], [10, 0, 10], [10, 10, 10], [0, 10, 10]], T = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]]; return { v: V.map((p) => `<vertex x="${p[0] + ox}" y="${p[1]}" z="${p[2]}"/>`).join(''), t: T.map((q) => `<triangle v1="${q[0]}" v2="${q[1]}" v3="${q[2]}"/>`) }; };
+const zipFiles = (files) => { const enc = (x) => new TextEncoder().encode(x); const o = { '[Content_Types].xml': enc('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'), '_rels/.rels': enc('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>') }; for (const [k, v] of Object.entries(files)) o[k] = enc(v); return Buffer.from(zipSyncFn(o)); };
+const NS = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"';
+function bambuLike() {
+  // two objects, each a body plus a modifier cube; names and extruders only in model_settings.config
+  const sub = `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources>${[0, 1, 2, 3].map((i) => { const c = cubeXml(i * 30); return `<object id="${i + 1}" type="${i % 2 ? 'other' : 'model'}"><mesh><vertices>${c.v}</vertices><triangles>${c.t.join('')}</triangles></mesh></object>`; }).join('')}</resources><build/></model>`;
+  const root = `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources><object id="10" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="1"/><component p:path="/3D/Objects/object_1.model" objectid="2"/></components></object><object id="11" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="3"/><component p:path="/3D/Objects/object_1.model" objectid="4"/></components></object></resources><build><item objectid="10"/><item objectid="11"/></build></model>`;
+  const ms = `<?xml version="1.0"?><config><object id="10"><metadata key="name" value="Rumpf"/><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="name" value="Rumpf"/></part><part id="2" subtype="modifier_part"><metadata key="name" value="Mod"/></part></object><object id="11"><metadata key="name" value="Arm"/><metadata key="extruder" value="2"/><part id="1" subtype="normal_part"/><part id="2" subtype="negative_part"/></object></config>`;
+  return zipFiles({ '3D/3dmodel.model': root, '3D/Objects/object_1.model': sub, 'Metadata/model_settings.config': ms, 'Metadata/project_settings.config': JSON.stringify({ filament_colour: ['#FF0000', '#0000FF'] }) });
+}
+function prusaLike(colours = true) {
+  // two objects, each one mesh of two cubes (12 + 12 triangles): a part and a negative volume
+  const obj = (id, ox) => { const a = cubeXml(ox), b = cubeXml(ox + 5); return `<object id="${id}" type="model"><mesh><vertices>${a.v}${b.v}</vertices><triangles>${a.t.join('')}${b.t.map((x) => x.replace(/v(\d)="(\d+)"/g, (m, k, n) => `v${k}="${+n + 8}"`)).join('')}</triangles></mesh></object>`; };
+  const model = `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources>${obj(1, 0)}${obj(2, 40)}</resources><build><item objectid="1"/><item objectid="2"/></build></model>`;
+  const vol = (a, b, type) => `<volume firstid="${a}" lastid="${b}"><metadata type="volume" key="name" value="v"/><metadata type="volume" key="volume_type" value="${type}"/></volume>`;
+  const cfg = `<?xml version="1.0"?><config><object id="1"><metadata type="object" key="name" value="Kasten"/><metadata type="object" key="extruder" value="3"/>${vol(0, 11, 'ModelPart')}${vol(12, 23, 'NegativeVolume')}</object><object id="2"><metadata type="object" key="name" value="Deckel"/><metadata type="object" key="extruder" value="2"/>${vol(0, 11, 'ModelPart')}${vol(12, 23, 'ParameterModifier')}</object></config>`;
+  return zipFiles({ '3D/3dmodel.model': model, 'Metadata/Slic3r_PE_model.config': cfg, ...(colours ? { 'Metadata/Slic3r_PE.config': '; extruder_colour = ;#00FF00;\n; filament_colour = #111111;#222222;#336699\n' } : {}) });
+}
+const openBuf = async (name, buf) => { await page.setInputFiles('#file', { name, mimeType: 'model/3mf', buffer: buf }); };
+const slicerCase = async (name, buf, wantNames, wantColours, wantVols, helpers) => {
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await api(() => localStorage.setItem('schnittwerk.import3mf', 'split'));
+  await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });
+  await openBuf(name, buf); await waitStatus(/geladen/); await idle();
+  const parts = await api(() => window.__schnittwerk.partNames), st = await status();
+  expect(parts.length === 2, 'Teile: ' + parts.length);
+  expect(parts.map((q) => q[0]).join() === wantNames.join(), 'Namen: ' + parts.map((q) => q[0]).join());
+  expect(parts.every((q, i) => Math.abs(q[2] - wantVols[i]) < 1), 'Volumen: ' + parts.map((q) => q[2]).join() + ' statt ' + wantVols.join());
+  if (wantColours) expect(parts.map((q) => q[1]).join() === wantColours.join(), 'Farben: ' + parts.map((q) => q[1].toString(16)).join());
+  expect(helpers ? /Hilfskörper/.test(st) : !/Hilfskörper/.test(st), 'Hinweis auf Hilfskörper: ' + st.slice(0, 160));
+  await api(() => localStorage.removeItem('schnittwerk.import3mf'));
+  return st;
+};
+await step('3MF Bambu-Aufbau: Namen, Extruderfarben, Modifikator weg', async () => {
+  const st = await slicerCase('bambu.3mf', bambuLike(), ['Rumpf', 'Arm'], [0xff0000, 0x0000ff], [1000, 1000], true);
+  expect(/mit Namen und Farben/.test(st), 'Meldung: ' + st.slice(0, 140));
+  return '2 Teile, Modifikator und Negativkörper nicht dabei';
+});
+await step('3MF PrusaSlicer-Aufbau: Negativkörper weg, Extruderfarben', async () => {
+  const st = await slicerCase('prusa.3mf', prusaLike(), ['Kasten', 'Deckel'], [0x336699, 0x00ff00], [1000, 1000], true);
+  expect(/mit Namen und Farben/.test(st), 'Meldung: ' + st.slice(0, 140));
+  return 'Negativvolumen und Modifikator nicht dabei, Farbe aus Extruder 3 und 2';
+});
+await step('3MF ohne Farbangaben: Meldung sagt es ehrlich', async () => {
+  const st = await slicerCase('prusa-ohne.3mf', prusaLike(false), ['Kasten', 'Deckel'], null, [1000, 1000], true);
+  expect(/ohne Farben/.test(st) && !/mit Namen und Farben/.test(st), 'Meldung behauptet Farben: ' + st.slice(0, 160));
+  return 'Meldung: ohne Farben';
 });
 
 await step('3MF: Schnittwerk-Datei wieder öffnen', async () => {
