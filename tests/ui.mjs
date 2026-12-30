@@ -2380,6 +2380,7 @@ await step('3MF öffnen: abbrechen, merken, einzelnes Objekt', async () => {
   expect((await api(() => document.getElementById('import3mf').value)) === 'split', 'Wahl nicht in den Einstellungen');
   await open3mf('drei.3mf', three); await waitStatus(/geladen: 3 Teile/); await idle();
   expect(!(await page.isVisible('#importDlg')), 'Abfrage kam trotz gemerkter Wahl');
+  expect(/Gemerkte Wahl: geteilt/.test(await status()), 'Statuszeile nennt die gemerkte Wahl nicht: ' + (await status()).slice(0, 160));
   // one object: no question
   await open3mf('eins.3mf', [{ name: 'Allein', color: '#0000FF', x: 0 }]); await waitStatus(/eins\.3mf geladen/); await idle();
   expect(!(await page.isVisible('#importDlg')), 'Abfrage bei einem einzigen Objekt');

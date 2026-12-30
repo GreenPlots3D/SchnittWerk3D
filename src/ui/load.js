@@ -75,7 +75,7 @@ async function loadFile(f) {
       if (res && res.bodies) {
         const list = res.bodies.map((r) => ({ m: fromArrays({ pos: r.pos, tri: r.tri }), hi: r.hiPos ? { mesh: { pos: r.hiPos, tri: r.hiTri }, man: null } : null }));
         const rep = res.bodies.map((r) => repairText(r.repair)).filter(Boolean);
-        finishImportMulti(list, f, (rep.length ? ' ' + tl('Repariert: {n} Körper.', { n: rep.length }) : '') + ` (${Math.round((performance.now() - t0) / 1000)} s)`);
+        finishImportMulti(list, f, (rep.length ? ' ' + tln(rep.length, 'Repariert: 1 Körper.', 'Repariert: {n} Körper.') : '') + ` (${Math.round((performance.now() - t0) / 1000)} s)`);
         return;
       }
       if (res) {
@@ -178,14 +178,16 @@ async function loadThreeMF(f, buf) {
   } catch (e) { reportError(e); return; } finally { document.body.classList.remove('is-busy'); }
   const items = parsed.items, helpers = parsed.skipped;
   if (!items.length) { reportError(new Error(tl('Die 3MF-Datei enthält keine Körper.'))); return; }
-  let mode = 'whole';
+  let mode = 'whole', remembered = false;
   if (items.length >= 2) {
     mode = $('import3mf').value;
     if (mode === 'ask') {
       mode = await askImportMode(items.length);
       if (!mode) { status(tl('Öffnen abgebrochen.'), 'info'); return; }
-    }
+    } else remembered = true;
   }
+  // a remembered choice is not asked again, so the status line says which one was used and where to change it
+  const memo = remembered ? ' ' + (mode === 'split' ? tl('Gemerkte Wahl: geteilt laden. Ändern unter Einstellungen > Import.') : tl('Gemerkte Wahl: als ein Modell laden. Ändern unter Einstellungen > Import.')) : '';
   state.modelName = safeFileName(f.name.replace(/\.[^.]+$/, ''));
   const keep = mode === 'split' && items.length >= 2;
   document.body.classList.add('is-busy');
@@ -198,14 +200,14 @@ async function loadThreeMF(f, buf) {
         list.push({ m: fromArrays({ pos: r.pos, tri: r.tri }), hi: r.hiPos ? { mesh: { pos: r.hiPos, tri: r.hiTri }, man: null } : null, name: items[i].name, color: items[i].color ?? undefined });
       });
       const rep = res.bodies.map((r) => repairText(r.repair)).filter(Boolean);
-      finishImportMulti(list, f, (failed ? ' ' + tln(failed, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '') + (rep.length ? ' ' + tl('Repariert: {n} Körper.', { n: rep.length }) : '') + secs(), importHeadline(f, list, helpers));
+      finishImportMulti(list, f, (failed ? ' ' + tln(failed, '1 Teil ließ sich nicht lesen und fehlt.', '{n} Teile ließen sich nicht lesen und fehlen.') : '') + (rep.length ? ' ' + tln(rep.length, 'Repariert: 1 Körper.', 'Repariert: {n} Körper.') : '') + memo + secs(), importHeadline(f, list, helpers));
       return;
     }
     if (res) {
       const m = fromArrays({ pos: res.pos, tri: res.tri });
       const hi = res.hiPos ? { mesh: { pos: res.hiPos, tri: res.hiTri }, man: null } : null;
       const extra = hi ? ' ' + tl('{n} Dreiecke. Angezeigt, geschnitten und gespeichert wird das Original in voller Auflösung.', { n: tlNum(res.original) }) : '';
-      finishImport(m, f, repairText(res.repair) + extra + helperText(helpers) + secs(), hi);
+      finishImport(m, f, repairText(res.repair) + extra + helperText(helpers) + memo + secs(), hi);
       return;
     }
   } catch (e) { reportError(e); return; } finally { document.body.classList.remove('is-busy'); }
