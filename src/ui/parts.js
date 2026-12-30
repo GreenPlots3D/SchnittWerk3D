@@ -3,6 +3,7 @@ import * as C from '../core.js';
 import { hullXY, plateYaw } from '../chop.js';
 import { $, fmt, PART_COLORS, state, status, W } from './context.js';
 import { clearRegion } from './region-tool.js';
+import { recutEnd } from './recut.js';
 import { joint, jointEnter, jointSeamStatus } from './joint-tool.js';
 import { gcParts, pushEdit, snapCut, trimHistory, updateUndoButtons } from './history.js';
 import { hiToArrays, meshArrays, partTriCount, toMeshPart, volArea } from './mesh.js';
@@ -23,6 +24,7 @@ export let seamNo = 0; // last assigned seam number (engraving)
 export const newName = () => tl('Teil {n}', { n: ++partNo });
 export function setModel(m, name, hi = null) { setModelParts([{ m, hi }], name); }
 export function setModelParts(list, name) {
+  recutEnd(); // an editable cut belongs to the model that is being replaced
   clearSuggestions(); clearRegion();
   partNo = list.length; seamNo = 0; handSel.clear();
   // a new model: the connector tool must not keep the part numbers of the previous one

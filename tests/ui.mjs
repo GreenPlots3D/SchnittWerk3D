@@ -2454,6 +2454,24 @@ await step('3MF mit Pfad am Build-Eintrag (Production-Erweiterung)', async () =>
   return '2 Teile über p:path am Eintrag';
 });
 
+await step('Neues Modell öffnen beendet „Schnitt bearbeiten“', async () => {
+  // the card of an editable cut must not stay on screen when another model replaces the cut one
+  await fresh(); await press('w');
+  await click(await onModel(HEAD));
+  await page.waitForFunction(() => !document.getElementById('regionStep2').hidden, null, { timeout: 60000 });
+  await page.click('[data-cutkind="plane"]');
+  await page.fill('#cutDepth', '3'); await page.press('#cutDepth', 'Tab');
+  await page.waitForTimeout(400); await waitStatus(/Ausgewählt|Stummel angepasst/); await idle();
+  await page.click('#regionCut'); await waitStatus(/Geschnitten|Fehler|nicht/).catch(() => {}); await idle();
+  expect(await page.isVisible('#recutBar'), 'Karte „Schnitt bearbeiten“ nicht sichtbar (Vorbedingung)');
+  await api(() => localStorage.setItem('schnittwerk.import3mf', 'whole')); await api(() => { document.getElementById('import3mf').value = 'whole'; });
+  await openBuf('zwei.3mf', zipFiles({ '3D/3dmodel.model': `<?xml version="1.0"?><model unit="millimeter" ${NS}><resources>${[0, 1].map((i) => { const c = cubeXml(i * 30); return `<object id="${i + 1}" type="model"><mesh><vertices>${c.v}</vertices><triangles>${c.t.join('')}</triangles></mesh></object>`; }).join('')}</resources><build><item objectid="1"/><item objectid="2"/></build></model>` }));
+  await waitStatus(/zwei\.3mf geladen/); await idle();
+  expect(!(await page.isVisible('#recutBar')) && !(await page.isVisible('#recutDone')), 'Karte „Schnitt bearbeiten“ bleibt nach dem Öffnen eines anderen Modells stehen');
+  await api(() => localStorage.removeItem('schnittwerk.import3mf')); await api(() => { document.getElementById('import3mf').value = 'ask'; });
+  return 'Karte weg nach neuem Modell';
+});
+
 await step('3MF: Schnittwerk-Datei wieder öffnen', async () => {
   // the file written by the export has parts with colours; opened again they are the same parts
   await page.goto(HTML); await page.waitForFunction(() => document.body.classList.contains('app-ready'), null, { timeout: 60000 });

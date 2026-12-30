@@ -5,6 +5,7 @@ import { $, busy, fmt, reportError, safeFileName, state, status } from './contex
 import { clearRegion, syncCutKind } from './region-tool.js';
 import { assignConnParams, CONN_TYPES, connParams, connState, effectiveConn, setConnState, setShownConn, showConnFields, shownConn, updateConnBox } from './connectors.js';
 import { CONN_FIELDS, connSnapshot, gcParts, updateUndoButtons } from './history.js';
+import { recutEnd } from './recut.js';
 import { fromArrays, hiArrays, meshArrays, partTriCount } from './mesh.js';
 import { renderPalette, savePalette, MAX_PALETTE } from './paint.js';
 import { buildPartMesh, explodeCache, explodeMax, frameCamera, rebuildMeshes, setExplodeCache } from './view.js';
@@ -96,6 +97,7 @@ export async function loadProject(f) {
     const recs = (Array.isArray(meta.jrecs) ? meta.jrecs : []).map((q) => ({ ...q, dowel: Number.isInteger(q.dowel) ? dowels[q.dowel] || null : null, zone: arr(q.zone), before: { A: { hi: arr(q.before.A.hi), lo: arr(q.before.A.lo) }, B: { hi: arr(q.before.B.hi), lo: arr(q.before.B.lo) } } }));
     meta.parts.forEach((q, i) => { parts[i].jrecs = (q.jrecs || []).filter((e) => e && Number.isInteger(e.rec) && recs[e.rec]).map((e) => ({ rec: recs[e.rec], role: e.role, m: parts[i].m })); });
     // From here on the project is taken over
+    recutEnd();
     clearSuggestions(); clearRegion();
     state.parts = parts; state.dowels = dowels; state.history = []; state.redo = []; state.pts = []; state.planePins = null;
     state.selected = Math.min(meta.selected || 0, parts.length - 1); state.picked = false; state.nextColor = meta.nextColor || parts.length; setPartNo(meta.partNo || parts.length); setSeamNo(meta.seamNo || 0);
